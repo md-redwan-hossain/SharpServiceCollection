@@ -65,9 +65,6 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         internal const string AddServicesMethodNamePrefix = "AddAttributedServicesFrom_";
     }
 
-    private const string HelpLinkUriFormat =
-        "https://github.com/md-redwan-hossain/SharpServiceCollection/blob/main/README.md#{0}";
-
     private const string EnumerableRequiresTryAddTitle = "Enumerable registration requires TryAdd";
 
     private const string EnumerableRequiresTryAddDescription =
@@ -96,7 +93,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: EnumerableRequiresTryAddDescription,
-        helpLinkUri: string.Format(HelpLinkUriFormat, "source-generated-service-registration"));
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
 
     private static readonly DiagnosticDescriptor MatchingInterfaceMissing = new(
         id: DiagnosticIds.MatchingInterfaceMissing,
@@ -106,7 +103,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: MatchingInterfaceMissingDescription,
-        helpLinkUri: string.Format(HelpLinkUriFormat, "source-generated-service-registration"));
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
 
     private static readonly DiagnosticDescriptor InvalidLifetime = new(
         id: DiagnosticIds.InvalidLifetime,
@@ -116,7 +113,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: InvalidLifetimeDescription,
-        helpLinkUri: string.Format(HelpLinkUriFormat, "source-generated-service-registration"));
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
 
     private static readonly DiagnosticDescriptor InvalidResolveBy = new(
         id: DiagnosticIds.InvalidResolveBy,
@@ -126,7 +123,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: InvalidResolveByDescription,
-        helpLinkUri: string.Format(HelpLinkUriFormat, "source-generated-service-registration"));
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
 
     private static class DependencyInjection
     {

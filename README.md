@@ -2,7 +2,7 @@
 
 [![Build status](https://github.com/md-redwan-hossain/SharpServiceCollection/actions/workflows/dotnet.yaml/badge.svg?branch=main)](https://github.com/md-redwan-hossain/SharpServiceCollection/actions/workflows/dotnet.yaml)
 
-**SharpServiceCollection** is a lightweight C# package that provides a declarative, comipile-time and AOT-friendly way
+**SharpServiceCollection** is a lightweight C# package that provides a declarative, compile-time and AOT-friendly way
 to work with `IServiceCollection`.
 
 ## Table of contents
