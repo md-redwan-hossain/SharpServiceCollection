@@ -78,15 +78,8 @@ public static class ServiceCollectionExtensions
 
         foreach (var (implType, attribute) in entries)
         {
-            var interfaceTypes = implType.GetInterfaces();
-
-            foreach (var interfaceType in interfaceTypes)
+            foreach (var interfaceType in GetDirectlyImplementedInterfaces(implType))
             {
-                if (!interfaceType.IsAssignableFrom(implType))
-                {
-                    continue;
-                }
-
                 if (!string.IsNullOrEmpty(attribute.Key))
                 {
                     RegisterKeyed(services, interfaceType, implType, attribute.Lifetime, attribute.Key,
@@ -321,6 +314,34 @@ public static class ServiceCollectionExtensions
             default:
                 throw new InvalidEnumArgumentException();
         }
+    }
+
+    private static IEnumerable<Type> GetDirectlyImplementedInterfaces(Type type)
+    {
+        var interfaces = type.GetInterfaces();
+        if (interfaces.Length == 0)
+        {
+            return interfaces;
+        }
+
+        var indirect = new HashSet<Type>();
+        foreach (var @interface in interfaces)
+        {
+            foreach (var inheritedInterface in @interface.GetInterfaces())
+            {
+                indirect.Add(inheritedInterface);
+            }
+        }
+
+        if (type.BaseType is { } baseType)
+        {
+            foreach (var baseInterface in baseType.GetInterfaces())
+            {
+                indirect.Add(baseInterface);
+            }
+        }
+
+        return interfaces.Where(@interface => !indirect.Contains(@interface));
     }
 
     private static IEnumerable<Attribute> GetAttributeImplementations(Type implType, Type targetType)
