@@ -44,6 +44,7 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
     public override ImmutableArray<string> FixableDiagnosticIds { get; } = ImmutableArray.Create(
         DiagnosticIds.EnumerableRequiresTryAdd,
         DiagnosticIds.MatchingInterfaceMissing,
+        DiagnosticIds.MatchingInterfaceAmbiguous,
         DiagnosticIds.InvalidLifetime,
         DiagnosticIds.InvalidResolveBy,
         DiagnosticIds.ServiceRegistrationMustBeSealed,
@@ -73,6 +74,7 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
                     break;
 
                 case DiagnosticIds.MatchingInterfaceMissing:
+                case DiagnosticIds.MatchingInterfaceAmbiguous:
                     context.RegisterCodeFix(
                         CodeAction.Create(
                             ResolveBySelfTitle,

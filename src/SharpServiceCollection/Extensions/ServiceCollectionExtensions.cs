@@ -111,9 +111,18 @@ public static class ServiceCollectionExtensions
         foreach (var (implType, attribute) in entries)
         {
             var interfaceName = $"I{implType.Name}";
-            var interfaceType = implType.GetInterface(interfaceName);
+            var matchingInterfaces = implType.GetInterfaces()
+                .Where(interfaceType => interfaceType.Name == interfaceName)
+                .ToArray();
 
-            if (interfaceType is null || !interfaceType.IsAssignableFrom(implType))
+            if (matchingInterfaces.Length != 1)
+            {
+                continue;
+            }
+
+            var interfaceType = matchingInterfaces[0];
+
+            if (!interfaceType.IsAssignableFrom(implType))
             {
                 continue;
             }

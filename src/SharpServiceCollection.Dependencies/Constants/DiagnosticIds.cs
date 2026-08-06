@@ -8,4 +8,5 @@ internal static class DiagnosticIds
     internal const string InvalidResolveBy = "SSC004";
     internal const string ServiceRegistrationMustBeSealed = "SSC005";
     internal const string ServiceRegistrationMustImplementInterface = "SSC006";
+    internal const string MatchingInterfaceAmbiguous = "SSC007";
 }

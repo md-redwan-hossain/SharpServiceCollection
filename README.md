@@ -142,6 +142,8 @@ services.TryAddScoped<IOrderService, OrderService>();
 
 The class must implement the matching interface. For example, `OrderService` must implement `IOrderService`.
 
+If the class implements more than one interface named `I{ClassName}` (for example, `Contracts.IOrderService` and `Legacy.IOrderService`), the source generator reports **SSC007** and you should use an explicit service type instead.
+
 ### Register an explicit service type
 
 Use the generic attribute when the service type does not follow a naming convention:
@@ -642,6 +644,7 @@ The source generator reports clear diagnostics when an attribute or registration
 | SSC004 | Error    | Invalid `ResolveBy` value                                                                                                |
 | SSC005 | Error    | A type marked with `[ServiceRegistrationItem]` must be `sealed`                                                          |
 | SSC006 | Error    | A type marked with `[ServiceRegistrationItem]` must implement `IServiceRegistration` or `IServiceRegistration<TContext>` |
+| SSC007 | Error    | `ResolveBy.MatchingInterface` found multiple interfaces named `I{ClassName}`; use an explicit service type instead         |
 
 Fix the reported source code and rebuild. The generator will run again automatically.
 

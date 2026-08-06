@@ -22,7 +22,6 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
     private const string GeneratedFileName = "SharpServiceCollection.InjectableDependency.Generated.g.cs";
     private const string UnsupportedLifetimeMessage = "Unsupported lifetime";
-    private const string InterfaceNamePrefix = "I";
     private const string Indent = "        ";
     private const string TypeOfPrefix = "typeof(";
     private const string TypeOfSuffix = ")";
@@ -78,6 +77,11 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
     private const string MatchingInterfaceMissingDescription =
         "ResolveBy.MatchingInterface expects a public interface named I{TypeName}.";
 
+    private const string MatchingInterfaceAmbiguousTitle = "Ambiguous matching interface";
+
+    private const string MatchingInterfaceAmbiguousDescription =
+        "ResolveBy.MatchingInterface found multiple interfaces named I{TypeName}. Use an explicit service type instead.";
+
     private const string InvalidLifetimeTitle = "Unsupported InjectableDependency lifetime";
 
     private const string InvalidLifetimeDescription =
@@ -106,6 +110,16 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: MatchingInterfaceMissingDescription,
+        helpLinkUri: string.Format(HelpLinkUriFormat, "source-generated-service-registration"));
+
+    private static readonly DiagnosticDescriptor MatchingInterfaceAmbiguous = new(
+        id: DiagnosticIds.MatchingInterfaceAmbiguous,
+        title: MatchingInterfaceAmbiguousTitle,
+        messageFormat: "ResolveBy.MatchingInterface found multiple interfaces named '{0}' on '{1}': {2}",
+        category: SharedConsts.DiagnosticCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: MatchingInterfaceAmbiguousDescription,
         helpLinkUri: string.Format(HelpLinkUriFormat, "source-generated-service-registration"));
 
     private static readonly DiagnosticDescriptor InvalidLifetime = new(
@@ -566,10 +580,9 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
                 case ResolveBy.MatchingInterface:
                 {
-                    var interfaceName = $"{InterfaceNamePrefix}{registration.ImplementationType.Name}";
-                    var matched = registration.ImplementationType.Interfaces
-                        .FirstOrDefault(i => i.Name == interfaceName);
-                    if (matched is null)
+                    var interfaceName = $"{MatchingInterfaceResolver.InterfaceNamePrefix}{registration.ImplementationType.Name}";
+                    var candidates = MatchingInterfaceResolver.FindCandidates(registration.ImplementationType);
+                    if (candidates.Length == 0)
                     {
                         diagnostics.Add(Diagnostic.Create(
                             MatchingInterfaceMissing,
@@ -579,7 +592,23 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                         continue;
                     }
 
-                    output.Add(ToDescriptor(matched, registration.ImplementationType, registration));
+                    if (candidates.Length > 1)
+                    {
+                        var candidateNames = string.Join(
+                            ", ",
+                            candidates.Select(candidate =>
+                                candidate.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
+
+                        diagnostics.Add(Diagnostic.Create(
+                            MatchingInterfaceAmbiguous,
+                            registration.Location,
+                            interfaceName,
+                            registration.ImplementationType.ToDisplayString(),
+                            candidateNames));
+                        continue;
+                    }
+
+                    output.Add(ToDescriptor(candidates[0], registration.ImplementationType, registration));
                     break;
                 }
 
