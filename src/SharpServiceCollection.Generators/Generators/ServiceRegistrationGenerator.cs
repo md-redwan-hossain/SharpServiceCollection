@@ -48,6 +48,17 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
 
     private const string AggregatorNamePrefix = "ServiceRegistrationAggregator_";
 
+    private static class TrackingNames
+    {
+        internal const string AnalyzedCandidates = "ServiceRegistration.AnalyzedCandidates";
+        internal const string CollectedCandidates = "ServiceRegistration.CollectedCandidates";
+        internal const string AssemblyName = "ServiceRegistration.AssemblyName";
+        internal const string IsDisabled = "ServiceRegistration.IsDisabled";
+        internal const string ProjectSource = "ServiceRegistration.ProjectSource";
+        internal const string IsRoot = "ServiceRegistration.IsRoot";
+        internal const string RootSource = "ServiceRegistration.RootSource";
+    }
+
     private const string ServiceRegistrationMustBeSealedTitle = "Annotated class is not sealed";
 
     private const string ServiceRegistrationMustBeSealedDescription =
@@ -84,31 +95,37 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
         var isDisabled = context.AnalyzerConfigOptionsProvider
             .Select(static (provider, _) =>
                 provider.GlobalOptions.TryGetValue(DisablePropertyName, out var value) &&
-                string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
+                string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
+            .WithTrackingName(TrackingNames.IsDisabled);
 
         var analyzedCandidates = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 AttributeMetadataName,
                 static (node, _) => node is ClassDeclarationSyntax,
-                static (ctx, _) => AnalyzeClass(ctx));
+                static (ctx, _) => AnalyzeClass(ctx))
+            .WithTrackingName(TrackingNames.AnalyzedCandidates);
 
         context.RegisterSourceOutput(
             analyzedCandidates,
             static (spc, analysis) => ReportDiagnostics(spc, analysis));
 
-        var collectedCandidates = analyzedCandidates.Collect();
+        var collectedCandidates = analyzedCandidates
+            .Collect()
+            .WithTrackingName(TrackingNames.CollectedCandidates);
 
         // Every project emits its own small public aggregator. This makes its
         // registrations visible as metadata to a referencing root project.
         // Only the assembly name is needed here, so avoid carrying the full
         // Compilation through this output pipeline.
         var assemblyName = context.CompilationProvider
-            .Select(static (compilation, _) => compilation.AssemblyName);
+            .Select(static (compilation, _) => compilation.AssemblyName)
+            .WithTrackingName(TrackingNames.AssemblyName);
 
         var projectSource = assemblyName
             .Combine(collectedCandidates)
-            .Combine(isDisabled);
-        
+            .Combine(isDisabled)
+            .WithTrackingName(TrackingNames.ProjectSource);
+
         context.RegisterSourceOutput(
             projectSource,
             static (spc, input) =>
@@ -129,12 +146,14 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
                 provider.GlobalOptions.TryGetValue(
                     "build_property." + RootPropertyName,
                     out var value) &&
-                string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
+                string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
+            .WithTrackingName(TrackingNames.IsRoot);
 
         var rootSource = context.CompilationProvider
             .Combine(collectedCandidates)
             .Combine(isRoot)
-            .Combine(isDisabled);
+            .Combine(isDisabled)
+            .WithTrackingName(TrackingNames.RootSource);
 
         context.RegisterSourceOutput(
             rootSource,
@@ -553,7 +572,7 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
 
         // Call the host aggregator's RegisterAsync_{Priority}_{index} methods (already
         // emitted by GenerateProjectAggregator) instead of inlining new Type().
-        if (localDescriptors.Count > 0 && !string.IsNullOrWhiteSpace(assemblyName) && assemblyName != null)
+        if (localDescriptors.Count > 0 && !string.IsNullOrWhiteSpace(assemblyName))
         {
             var aggregatorTypeName =
                 $"global::{GeneratedNamespace}.{AggregatorNamePrefix}{SanitizeIdentifier(assemblyName)}";
