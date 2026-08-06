@@ -596,8 +596,10 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                     {
                         var candidateNames = string.Join(
                             ", ",
-                            candidates.Select(candidate =>
-                                candidate.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
+                            candidates
+                                .Select(candidate =>
+                                    candidate.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                                .OrderBy(name => name, StringComparer.Ordinal));
 
                         diagnostics.Add(Diagnostic.Create(
                             MatchingInterfaceAmbiguous,
