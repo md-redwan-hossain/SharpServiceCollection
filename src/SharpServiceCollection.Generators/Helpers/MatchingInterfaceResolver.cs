@@ -10,8 +10,8 @@ internal static class MatchingInterfaceResolver
     internal static ImmutableArray<INamedTypeSymbol> FindCandidates(INamedTypeSymbol implementationType)
     {
         var interfaceName = $"{InterfaceNamePrefix}{implementationType.Name}";
-        return [
-            ..implementationType.Interfaces.Where(interfaceType => interfaceType.Name == interfaceName)
-        ];
+        return implementationType.Interfaces
+            .Where(interfaceType => interfaceType.Name == interfaceName)
+            .ToImmutableArray();
     }
 }
