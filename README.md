@@ -191,7 +191,7 @@ public sealed class ApplicationClock
 |------------------------|------------------------------------------|-----------------------------------------------|
 | `Self`                 | The concrete class                       | `TokenGenerator`                              |
 | `MatchingInterface`    | `I{ClassName}`                           | `OrderService` → `IOrderService`              |
-| `ImplementedInterface` | Every interface implemented by the class | `PaymentService` → `ICardPayment`, `IRefunds` |
+| `ImplementedInterface` | Every interface directly implemented by the class | `PaymentService` → `ICardPayment`, `IRefunds` |
 
 For example:
 
@@ -202,6 +202,7 @@ For example:
 public sealed class PaymentService : ICardPayment, IRefunds
 {
     // Registered for both ICardPayment and IRefunds.
+    // Interfaces inherited from other implemented interfaces are not registered.
 }
 ```
 

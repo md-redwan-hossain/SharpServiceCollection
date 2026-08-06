@@ -445,6 +445,25 @@ public class ReflectionApiTests
     }
 
     [Fact]
+    public void ImplementedInterface_RegistersOnlyDirectInterfaces()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        var assembly = Assembly.GetExecutingAssembly();
+
+        // Act
+        services.AddServicesFromAssembly(assembly);
+        var serviceProvider = services.BuildServiceProvider();
+
+        // Assert
+        serviceProvider.GetService<IDirectOnlyDerived>().ShouldNotBeNull()
+            .ShouldBeOfType<ImplementedInterfaceDirectOnlyService>();
+        serviceProvider.GetService<IDirectOnlyBase>().ShouldBeNull();
+        services.Any(descriptor => descriptor.ServiceType == typeof(IDirectOnlyBase)).ShouldBeFalse();
+        services.Any(descriptor => descriptor.ServiceType == typeof(IDirectOnlyDerived)).ShouldBeTrue();
+    }
+
+    [Fact]
     public void EnumerablePlugins_TryAddEnumerable_RegistersMultipleImplementations()
     {
         // Arrange
