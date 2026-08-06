@@ -13,4 +13,5 @@
  SSC004  | SharpServiceCollection.Generators | Error    | InjectableDependency resolve strategy is not supported                 
  SSC005  | SharpServiceCollection.Generators | Error    | ServiceRegistrationBase subclass must be sealed                       
  SSC006  | SharpServiceCollection.Generators | Error    | ServiceRegistration requires an accessible parameterless constructor   
+ SSC007  | SharpServiceCollection.Generators | Error    | ResolveBy.MatchingInterface found multiple interfaces named I{Name}   
 

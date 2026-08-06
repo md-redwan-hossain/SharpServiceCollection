@@ -47,6 +47,20 @@ public sealed class SharpServiceCollectionCodeFixProviderTests
     }
 
     [Fact]
+    public async Task MatchingInterfaceAmbiguousDiagnostic_SuggestsResolvingBySelf()
+    {
+        const string code =
+            "[InjectableDependency(InstanceLifetime.Scoped, ResolveBy.MatchingInterface)] class DemoClass : Contracts.IDemoClass, Legacy.IDemoClass;";
+
+        var fixedCode = await ApplyFixAsync(code, "SSC007", "Resolve by implementation type",
+            code.IndexOf('['));
+
+        Assert.Contains("using SharpServiceCollection.Enums;", fixedCode);
+        Assert.Contains("ResolveBy.Self", fixedCode);
+        Assert.DoesNotContain("global::SharpServiceCollection.Enums", fixedCode);
+    }
+
+    [Fact]
     public async Task InvalidLifetimeDiagnostic_SuggestsValidLifetime()
     {
         const string code = "[InjectableDependency((InstanceLifetime)99, ResolveBy.Self)] class Service;";

@@ -37,6 +37,38 @@ public sealed class SourceGeneratorDiagnosticTests
     }
 
     [Fact]
+    public void MatchingInterfaceAmbiguous_ReportsError()
+    {
+        var diagnostics = Run<InjectableDependencyGenerator>("""
+            using SharpServiceCollection.Attributes;
+            using SharpServiceCollection.Enums;
+
+            namespace Contracts
+            {
+                public interface IDemoClass;
+            }
+
+            namespace Legacy
+            {
+                public interface IDemoClass;
+            }
+
+            namespace App
+            {
+                [InjectableDependency(InstanceLifetime.Scoped, ResolveBy.MatchingInterface)]
+                public class DemoClass : Contracts.IDemoClass, Legacy.IDemoClass;
+            }
+            """);
+
+        AssertDiagnostic(diagnostics, "SSC007", "found multiple interfaces named 'IDemoClass'");
+
+        var diagnostic = Assert.Single(diagnostics.Where(item => item.Id == "SSC007"));
+        var message = diagnostic.GetMessage();
+        Assert.Contains("Contracts.IDemoClass", message);
+        Assert.Contains("Legacy.IDemoClass", message);
+    }
+
+    [Fact]
     public void InvalidLifetime_ReportsError()
     {
         var diagnostics = Run<InjectableDependencyGenerator>("""
