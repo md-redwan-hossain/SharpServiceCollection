@@ -1,7 +1,7 @@
 <Project>
   <ItemGroup>
     <CompilerVisibleProperty Include="ServiceRegistrationRoot" />
-    <CompilerVisibleProperty Include="DisableInjectableDependencyGenerator" />
-    <CompilerVisibleProperty Include="DisableServiceRegistrationGenerator" />
+    <CompilerVisibleProperty Include="DisableInjectableDependencyDiscovery" />
+    <CompilerVisibleProperty Include="DisableServiceRegistrationItemDiscovery" />
   </ItemGroup>
 </Project>

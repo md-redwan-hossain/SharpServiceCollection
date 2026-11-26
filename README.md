@@ -43,7 +43,7 @@ The package contains:
 - The dependency types used by the attributes
 - The Roslyn source generator under `analyzers/dotnet/cs`
 
-The source generator runs automatically when you build a project that references the package.
+The source generator requires a .NET 8+ SDK (Visual Studio 17.8+) so the Roslyn host can load the analyzer. It runs automatically when you build a project that references the package.
 
 ## How it works
 
@@ -602,14 +602,21 @@ The package contains two independent source generators. You can disable either o
 
 ### Disable attributed DI generation
 
-Set `DisableInjectableDependencyGenerator` to `true` when you want to use the reflection-based registration APIs instead
-of generated `AddAttributedServices()` methods:
+Set `DisableInjectableDependencyDiscovery` to `true` in `.csproj`, or add `[assembly: DisableInjectableDependencyDiscovery]` in `AssemblyInfo.cs`, when you want to use the reflection-based registration APIs instead of generated `AddAttributedServices()` methods:
 
 ```xml
 
 <PropertyGroup>
-    <DisableInjectableDependencyGenerator>true</DisableInjectableDependencyGenerator>
+    <DisableInjectableDependencyDiscovery>true</DisableInjectableDependencyDiscovery>
 </PropertyGroup>
+```
+
+Or via assembly attribute:
+
+```csharp
+using SharpServiceCollection.Attributes;
+
+[assembly: DisableInjectableDependencyDiscovery]
 ```
 
 This disables generated attributed-service registration only. Reflection APIs such as `AddServicesFromAssembly(...)`
@@ -617,14 +624,22 @@ remain available.
 
 ### Disable service-registration orchestration
 
-Set `DisableServiceRegistrationGenerator` to `true` when you do not use `[ServiceRegistrationItem]` and
+Set `DisableServiceRegistrationItemDiscovery` to `true` in `.csproj`, or add `[assembly: DisableServiceRegistrationItemDiscovery]` in `AssemblyInfo.cs`, when you do not use `[ServiceRegistrationItem]` and
 `IServiceRegistration`:
 
 ```xml
 
 <PropertyGroup>
-    <DisableServiceRegistrationGenerator>true</DisableServiceRegistrationGenerator>
+    <DisableServiceRegistrationItemDiscovery>true</DisableServiceRegistrationItemDiscovery>
 </PropertyGroup>
+```
+
+Or via assembly attribute:
+
+```csharp
+using SharpServiceCollection.Attributes;
+
+[assembly: DisableServiceRegistrationItemDiscovery]
 ```
 
 This disables generated service-registration aggregators and root methods such as
@@ -635,8 +650,8 @@ To disable both generators:
 ```xml
 
 <PropertyGroup>
-    <DisableInjectableDependencyGenerator>true</DisableInjectableDependencyGenerator>
-    <DisableServiceRegistrationGenerator>true</DisableServiceRegistrationGenerator>
+    <DisableInjectableDependencyDiscovery>true</DisableInjectableDependencyDiscovery>
+    <DisableServiceRegistrationItemDiscovery>true</DisableServiceRegistrationItemDiscovery>
 </PropertyGroup>
 ```
 

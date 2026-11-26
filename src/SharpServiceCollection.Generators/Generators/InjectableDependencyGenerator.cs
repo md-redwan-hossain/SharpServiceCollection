@@ -17,7 +17,9 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 {
     private const string RuntimeAssemblyName = "SharpServiceCollection";
     private const string DisablePropertyName =
-        "build_property.DisableInjectableDependencyGenerator";
+        "build_property.DisableInjectableDependencyDiscovery";
+    private const string DisableDiscoveryAttributeName =
+        nameof(DisableInjectableDependencyDiscoveryAttribute);
     private const string GeneratedFileName = "SharpServiceCollection.InjectableDependency.Generated.g.cs";
     private const string UnsupportedLifetimeMessage = "Unsupported lifetime";
     private const string InterfaceNamePrefix = "I";
@@ -174,37 +176,37 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
             .ForAttributeWithMetadataName(
                 NonGenericAttributeMetadataName,
                 predicate: static (node, _) => node is ClassDeclarationSyntax,
-                transform: static (ctx, _) => AnalyzeClass(ctx))
+                transform: static (ctx, ct) => AnalyzeClass(ctx, ct))
             .WithTrackingName(TrackingNames.NonGeneric);
 
         var genericStream = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GenericAttributeMetadataName,
                 predicate: static (node, _) => node is ClassDeclarationSyntax,
-                transform: static (ctx, _) => AnalyzeClass(ctx))
+                transform: static (ctx, ct) => AnalyzeClass(ctx, ct))
             .WithTrackingName(TrackingNames.Generic);
 
-
-        var assemblyName = context.CompilationProvider
-            .Select(static (compilation, _) => compilation.AssemblyName);
+        var compilationMeta = context.CompilationProvider
+            .Select(static (compilation, _) => ExtractCompilationMeta(compilation));
 
         var combined = nonGenericStream
             .Collect()
-            .Select(static (arr, _) => new EquatableArray<TypeRegistrationResult>(arr))
+            .Select(static (items, _) => new EquatableArray<TypeRegistrationResult>(items))
             .WithTrackingName(TrackingNames.CollectNonGeneric)
             .Combine(genericStream
                 .Collect()
-                .Select(static (arr, _) => new EquatableArray<TypeRegistrationResult>(arr))
+                .Select(static (items, _) => new EquatableArray<TypeRegistrationResult>(items))
                 .WithTrackingName(TrackingNames.CollectGeneric))
             .WithTrackingName(TrackingNames.CombineStreams)
-            .Combine(assemblyName)
+            .Combine(compilationMeta)
             .WithTrackingName(TrackingNames.CombineAssembly)
             .Combine(isDisabled);
 
         context.RegisterSourceOutput(combined,
             static (spc, source) =>
             {
-                if (source.Right)
+                var meta = source.Left.Right;
+                if (source.Right || meta.HasDisableDiscoveryAttribute)
                 {
                     return;
                 }
@@ -213,12 +215,43 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                     spc,
                     source.Left.Left.Left,
                     source.Left.Left.Right,
-                    source.Left.Right);
+                    meta.AssemblyName);
             });
     }
 
-    private static TypeRegistrationResult AnalyzeClass(GeneratorAttributeSyntaxContext ctx)
+    private static CompilationMeta ExtractCompilationMeta(Compilation compilation)
     {
+        var hasDisableDiscoveryAttribute = false;
+        foreach (var attribute in compilation.Assembly.GetAttributes())
+        {
+            var attributeClass = attribute.AttributeClass;
+            if (attributeClass is { Name: DisableDiscoveryAttributeName } &&
+                attributeClass.ContainingNamespace.ToDisplayString() == AttributeMetadata.Namespace)
+            {
+                hasDisableDiscoveryAttribute = true;
+                break;
+            }
+        }
+
+        return new CompilationMeta
+        {
+            AssemblyName = compilation.AssemblyName,
+            HasDisableDiscoveryAttribute = hasDisableDiscoveryAttribute
+        };
+    }
+
+    private readonly record struct CompilationMeta
+    {
+        public required string? AssemblyName { get; init; }
+        public required bool HasDisableDiscoveryAttribute { get; init; }
+    }
+
+    private static TypeRegistrationResult AnalyzeClass(
+        GeneratorAttributeSyntaxContext ctx,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol)
         {
             return new TypeRegistrationResult
@@ -230,23 +263,16 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
         var registrations = new List<RegistrationModel>();
         var diagnostics = new List<PendingDiagnostic>();
-        CollectRegistrations(ctx.Attributes, symbol, registrations, diagnostics);
+        CollectRegistrations(ctx.Attributes, symbol, registrations, diagnostics, cancellationToken);
 
-        var descriptors = ExpandRegistrations(registrations, diagnostics);
-
-        if (descriptors.Count == 0 && diagnostics.Count == 0)
-        {
-            return new TypeRegistrationResult
-            {
-                Descriptors = EquatableArray<ServiceRegistrationDescriptor>.Empty,
-                Diagnostics = EquatableArray<PendingDiagnostic>.Empty
-            };
-        }
+        var descriptors = ExpandRegistrations(registrations, diagnostics, cancellationToken);
 
         return new TypeRegistrationResult
         {
-            Descriptors = new EquatableArray<ServiceRegistrationDescriptor>([.. descriptors]),
-            Diagnostics = new EquatableArray<PendingDiagnostic>([.. diagnostics])
+            Descriptors = new EquatableArray<ServiceRegistrationDescriptor>(
+                ImmutableArray.CreateRange(descriptors)),
+            Diagnostics = new EquatableArray<PendingDiagnostic>(
+                ImmutableArray.CreateRange(diagnostics))
         };
     }
 
@@ -286,9 +312,9 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
     {
         foreach (var result in results)
         {
-            foreach (var diag in result.Diagnostics)
+            foreach (var diagnostic in result.Diagnostics)
             {
-                ReportPendingDiagnostic(context, diag);
+                ReportPendingDiagnostic(context, diagnostic);
             }
 
             foreach (var descriptor in result.Descriptors)
@@ -304,22 +330,24 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         }
     }
 
-    private static void ReportPendingDiagnostic(SourceProductionContext context, PendingDiagnostic diag)
+    private static void ReportPendingDiagnostic(
+        SourceProductionContext context,
+        PendingDiagnostic diagnostic)
     {
-        var location = diag.Location?.ToLocation() ?? Location.None;
-        switch (diag.DiagnosticId)
+        var location = diagnostic.Location?.ToLocation();
+        switch (diagnostic.DiagnosticId)
         {
             case DiagnosticIds.EnumerableRequiresTryAdd:
-                context.ReportDiagnostic(Diagnostic.Create(EnumerableRequiresTryAdd, location, diag.Arg0));
+                context.ReportDiagnostic(Diagnostic.Create(EnumerableRequiresTryAdd, location, diagnostic.Arg0));
                 break;
             case DiagnosticIds.MatchingInterfaceMissing:
-                context.ReportDiagnostic(Diagnostic.Create(MatchingInterfaceMissing, location, diag.Arg0, diag.Arg1));
+                context.ReportDiagnostic(Diagnostic.Create(MatchingInterfaceMissing, location, diagnostic.Arg0, diagnostic.Arg1));
                 break;
             case DiagnosticIds.InvalidLifetime:
-                context.ReportDiagnostic(Diagnostic.Create(InvalidLifetime, location, diag.Arg0, diag.Arg1));
+                context.ReportDiagnostic(Diagnostic.Create(InvalidLifetime, location, diagnostic.Arg0, diagnostic.Arg1));
                 break;
             case DiagnosticIds.InvalidResolveBy:
-                context.ReportDiagnostic(Diagnostic.Create(InvalidResolveBy, location, diag.Arg0));
+                context.ReportDiagnostic(Diagnostic.Create(InvalidResolveBy, location, diagnostic.Arg0));
                 break;
         }
     }
@@ -328,10 +356,12 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         ImmutableArray<AttributeData> attributes,
         INamedTypeSymbol typeSymbol,
         ICollection<RegistrationModel> registrations,
-        ICollection<PendingDiagnostic> diagnostics)
+        ICollection<PendingDiagnostic> diagnostics,
+        CancellationToken cancellationToken)
     {
         foreach (var attribute in attributes)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var attributeClass = attribute.AttributeClass;
             if (attributeClass is null)
             {
@@ -547,12 +577,15 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
     private static IReadOnlyList<ServiceRegistrationDescriptor> ExpandRegistrations(
         IReadOnlyCollection<RegistrationModel> registrations,
-        ICollection<PendingDiagnostic> diagnostics)
+        ICollection<PendingDiagnostic> diagnostics,
+        CancellationToken cancellationToken)
     {
         var output = new List<ServiceRegistrationDescriptor>();
 
         foreach (var registration in registrations)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (registration is { TryAdd: false, Enumerable: true })
             {
                 diagnostics.Add(new PendingDiagnostic
