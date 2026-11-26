@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using SharpServiceCollection.Attributes;
@@ -13,319 +14,187 @@ namespace SharpServiceCollection.Extensions;
 
 public static class ServiceCollectionExtensions
 {
-    public static IServiceCollection AddServicesFromAssemblyContaining<T>(this IServiceCollection services)
+    private readonly record struct RegistrationEntry
     {
-        return services.AddServicesFromAssembly(typeof(T).Assembly);
+        public required Type ServiceType { get; init; }
+        public required Type ImplementationType { get; init; }
+        public required InstanceLifetime Lifetime { get; init; }
+        public required string Key { get; init; }
+        public required bool TryAdd { get; init; }
+        public required bool Enumerable { get; init; }
+        public required int Priority { get; init; }
     }
 
-    public static IServiceCollection AddServicesFromAssemblyContaining(this IServiceCollection services, Type type)
-    {
-        return services.AddServicesFromAssembly(type.Assembly);
-    }
+    public static IServiceCollection AddServicesFromAssemblyContaining<T>(this IServiceCollection services) =>
+        services.AddServicesFromAssembly(typeof(T).Assembly);
 
-    public static IServiceCollection AddServicesFromCurrentAssembly(this IServiceCollection services)
-    {
-        return services.AddServicesFromAssembly(Assembly.GetCallingAssembly());
-    }
+    public static IServiceCollection AddServicesFromAssemblyContaining(this IServiceCollection services, Type type) =>
+        services.AddServicesFromAssembly(type.Assembly);
 
-    public static IServiceCollection AddServicesFromAssembly(this IServiceCollection services,
-        Assembly assembly)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static IServiceCollection AddServicesFromCurrentAssembly(this IServiceCollection services) =>
+        services.AddServicesFromAssembly(Assembly.GetCallingAssembly());
+
+    public static IServiceCollection AddServicesFromAssembly(this IServiceCollection services, Assembly assembly)
     {
-        MapInjectableDependencyMatchingInterface(ref services, assembly);
-        MapInjectableDependencyImplementedInterface(ref services, assembly);
-        MapInjectableDependencySelf(ref services, assembly);
-        MapInjectableDependencyGeneric(ref services, assembly);
+        var entries = CollectEntries(assembly);
+        entries.Sort(static (a, b) =>
+        {
+            var cmp = b.Priority.CompareTo(a.Priority);
+            return cmp != 0
+                ? cmp
+                : StringComparer.InvariantCulture.Compare(a.ImplementationType.Name, b.ImplementationType.Name);
+        });
+
+        foreach (var entry in entries)
+        {
+            RegisterEntry(services, entry);
+        }
 
         return services;
     }
 
-    private static void MapInjectableDependencyGeneric(ref IServiceCollection services, Assembly assembly)
+    private static List<RegistrationEntry> CollectEntries(Assembly assembly)
     {
-        var entries = GetSortedGenericEntries(assembly, typeof(InjectableDependencyAttribute<>));
+        var entries = new List<RegistrationEntry>();
+        var genericAttrDef = typeof(InjectableDependencyAttribute<>);
 
-        foreach (var (implType, attribute) in entries)
+        foreach (var implType in GetLoadableTypes(assembly))
         {
-            var resolverType = attribute.GetType().GetGenericArguments()[0];
-
-            if (attribute is not (IServiceLifetime attributeWithLifetime
-                and IServiceKey attributeWithServiceKey
-                and ITryAddService attributeWithTryAdd))
+            if (!implType.IsClass || implType.IsAbstract)
             {
                 continue;
             }
 
-            var isKeyed = !string.IsNullOrEmpty(attributeWithServiceKey.Key);
-
-            if (isKeyed)
+            foreach (var attr in implType.GetCustomAttributes(inherit: false))
             {
-                RegisterKeyed(services, resolverType, implType, attributeWithLifetime.Lifetime,
-                    attributeWithServiceKey.Key, attributeWithTryAdd.TryAdd);
-            }
-            else
-            {
-                RegisterNonKeyed(services, resolverType, implType, attributeWithLifetime.Lifetime,
-                    attributeWithTryAdd.TryAdd, attributeWithTryAdd.Enumerable);
-            }
-        }
-    }
-
-    private static void MapInjectableDependencyImplementedInterface(ref IServiceCollection services,
-        Assembly assembly)
-    {
-        var entries = GetSortedEntries(assembly, t =>
-            t.GetCustomAttributes<InjectableDependencyAttribute>()
-                .Where(a => a.ResolveBy == ResolveBy.ImplementedInterface));
-
-        foreach (var (implType, attribute) in entries)
-        {
-            var interfaceTypes = implType.GetInterfaces();
-
-            foreach (var interfaceType in interfaceTypes)
-            {
-                if (!interfaceType.IsAssignableFrom(implType))
+                if (attr is InjectableDependencyAttribute nonGeneric)
                 {
+                    AddNonGenericEntries(entries, implType, nonGeneric);
                     continue;
                 }
 
-                if (!string.IsNullOrEmpty(attribute.Key))
+                var attrType = attr.GetType();
+                if (attrType.IsGenericType &&
+                    attrType.GetGenericTypeDefinition() == genericAttrDef &&
+                    attr is IServiceLifetime lifetimeAttr &&
+                    attr is IServiceKey keyAttr &&
+                    attr is ITryAddService tryAddAttr &&
+                    attr is IServicePriority priorityAttr)
                 {
-                    RegisterKeyed(services, interfaceType, implType, attribute.Lifetime, attribute.Key,
-                        attribute.TryAdd);
+                    entries.Add(new RegistrationEntry
+                    {
+                        ServiceType = attrType.GetGenericArguments()[0],
+                        ImplementationType = implType,
+                        Lifetime = lifetimeAttr.Lifetime,
+                        Key = keyAttr.Key,
+                        TryAdd = tryAddAttr.TryAdd,
+                        Enumerable = tryAddAttr.Enumerable,
+                        Priority = priorityAttr.Priority
+                    });
                 }
-                else
+            }
+        }
+
+        return entries;
+    }
+
+    private static void AddNonGenericEntries(
+        List<RegistrationEntry> entries,
+        Type implType,
+        InjectableDependencyAttribute attr)
+    {
+        switch (attr.ResolveBy)
+        {
+            case ResolveBy.Self:
+                entries.Add(CreateEntry(implType, implType, attr));
+                break;
+
+            case ResolveBy.MatchingInterface:
+            {
+                var expectedName = $"I{implType.Name}";
+                foreach (var iface in implType.GetInterfaces())
                 {
-                    RegisterNonKeyed(services, interfaceType, implType, attribute.Lifetime, attribute.TryAdd,
-                        attribute.Enumerable);
+                    if (string.Equals(iface.Name, expectedName, StringComparison.Ordinal) &&
+                        iface.IsAssignableFrom(implType))
+                    {
+                        entries.Add(CreateEntry(iface, implType, attr));
+                    }
                 }
+                break;
             }
+
+            case ResolveBy.ImplementedInterface:
+                foreach (var iface in implType.GetInterfaces())
+                {
+                    if (iface.IsAssignableFrom(implType))
+                    {
+                        entries.Add(CreateEntry(iface, implType, attr));
+                    }
+                }
+                break;
+
+            default:
+                throw new InvalidEnumArgumentException(nameof(attr.ResolveBy), (int)attr.ResolveBy, typeof(ResolveBy));
         }
     }
 
-    private static void MapInjectableDependencyMatchingInterface(ref IServiceCollection services,
-        Assembly assembly)
-    {
-        var entries = GetSortedEntries(assembly, t =>
-            t.GetCustomAttributes<InjectableDependencyAttribute>()
-                .Where(a => a.ResolveBy == ResolveBy.MatchingInterface));
-
-        foreach (var (implType, attribute) in entries)
+    private static RegistrationEntry CreateEntry(Type serviceType, Type implType, InjectableDependencyAttribute attr) =>
+        new()
         {
-            var interfaceName = $"I{implType.Name}";
-            var interfaceType = implType.GetInterface(interfaceName);
+            ServiceType = serviceType,
+            ImplementationType = implType,
+            Lifetime = attr.Lifetime,
+            Key = attr.Key,
+            TryAdd = attr.TryAdd,
+            Enumerable = attr.Enumerable,
+            Priority = attr.Priority
+        };
 
-            if (interfaceType is null || !interfaceType.IsAssignableFrom(implType))
-            {
-                continue;
-            }
-
-            if (!string.IsNullOrEmpty(attribute.Key))
-            {
-                RegisterKeyed(services, interfaceType, implType, attribute.Lifetime, attribute.Key,
-                    attribute.TryAdd);
-            }
-            else
-            {
-                RegisterNonKeyed(services, interfaceType, implType, attribute.Lifetime, attribute.TryAdd,
-                    attribute.Enumerable);
-            }
-        }
-    }
-
-    private static void MapInjectableDependencySelf(ref IServiceCollection services,
-        Assembly assembly)
+    private static void RegisterEntry(IServiceCollection services, RegistrationEntry entry)
     {
-        var entries = GetSortedEntries(assembly, t =>
-            t.GetCustomAttributes<InjectableDependencyAttribute>(inherit: false)
-                .Where(a => a.ResolveBy == ResolveBy.Self));
-
-        foreach (var (implType, attribute) in entries)
+        if (entry.Enumerable && !entry.TryAdd)
         {
-            if (!string.IsNullOrEmpty(attribute.Key))
-            {
-                RegisterKeyedSelf(services, implType, attribute.Lifetime, attribute.Key, attribute.TryAdd);
-            }
+            throw new InvalidOperationException(
+                $"{nameof(InjectableDependencyAttribute.Enumerable)} can't be true when {nameof(InjectableDependencyAttribute.TryAdd)} is false");
+        }
+
+        var lifetime = ToServiceLifetime(entry.Lifetime);
+        var descriptor = !string.IsNullOrEmpty(entry.Key)
+            ? ServiceDescriptor.DescribeKeyed(entry.ServiceType, entry.Key, entry.ImplementationType, lifetime)
+            : ServiceDescriptor.Describe(entry.ServiceType, entry.ImplementationType, lifetime);
+
+        if (entry.TryAdd)
+        {
+            if (entry.Enumerable)
+                services.TryAddEnumerable(descriptor);
             else
-            {
-                RegisterNonKeyed(services, implType, implType, attribute.Lifetime, attribute.TryAdd,
-                    attribute.Enumerable);
-            }
+                services.TryAdd(descriptor);
+        }
+        else
+        {
+            services.Add(descriptor);
         }
     }
 
-    private static IEnumerable<(Type ImplType, InjectableDependencyAttribute Attribute)> GetSortedEntries(
-        Assembly assembly,
-        Func<Type, IEnumerable<InjectableDependencyAttribute>> getAttributes)
+    private static IEnumerable<Type> GetLoadableTypes(Assembly assembly)
     {
-        return assembly.GetTypes()
-            .SelectMany(t => getAttributes(t).Select(a => (ImplType: t, Attribute: a)))
-            .OrderByDescending(e => e.Attribute.Priority)
-            .ThenBy(e => e.ImplType.Name);
+        try
+        {
+            return assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException ex)
+        {
+            return ex.Types.Where(static t => t is not null)!;
+        }
     }
 
-    private static IEnumerable<(Type ImplType, Attribute Attribute)> GetSortedGenericEntries(
-        Assembly assembly,
-        Type genericAttributeDefinition)
-    {
-        return assembly.GetTypes()
-            .SelectMany(t => GetAttributeImplementations(t, genericAttributeDefinition)
-                .Select(a => (ImplType: t, Attribute: a)))
-            .Where(e => e.Attribute is IServicePriority)
-            .OrderByDescending(e => ((IServicePriority)e.Attribute).Priority)
-            .ThenBy(e => e.ImplType.Name);
-    }
-
-    private static ServiceLifetime ToServiceLifetime(InstanceLifetime lifetime)
-    {
-        return lifetime switch
+    private static ServiceLifetime ToServiceLifetime(InstanceLifetime lifetime) =>
+        lifetime switch
         {
             InstanceLifetime.Singleton => ServiceLifetime.Singleton,
             InstanceLifetime.Scoped => ServiceLifetime.Scoped,
             InstanceLifetime.Transient => ServiceLifetime.Transient,
             _ => throw new InvalidEnumArgumentException(nameof(lifetime), (int)lifetime, typeof(InstanceLifetime))
         };
-    }
-
-    private static void RegisterNonKeyed(
-        IServiceCollection services,
-        Type serviceType,
-        Type implementationType,
-        InstanceLifetime lifetime,
-        bool tryAdd,
-        bool enumerable)
-    {
-        if (tryAdd && enumerable)
-        {
-            services.TryAddEnumerable(ServiceDescriptor.Describe(serviceType, implementationType,
-                ToServiceLifetime(lifetime)));
-            return;
-        }
-
-        if (tryAdd)
-        {
-            switch (lifetime)
-            {
-                case InstanceLifetime.Singleton:
-                    services.TryAddSingleton(serviceType, implementationType);
-                    break;
-                case InstanceLifetime.Scoped:
-                    services.TryAddScoped(serviceType, implementationType);
-                    break;
-                case InstanceLifetime.Transient:
-                    services.TryAddTransient(serviceType, implementationType);
-                    break;
-                default:
-                    throw new InvalidEnumArgumentException();
-            }
-
-            return;
-        }
-
-        switch (lifetime)
-        {
-            case InstanceLifetime.Singleton:
-                services.AddSingleton(serviceType, implementationType);
-                break;
-            case InstanceLifetime.Scoped:
-                services.AddScoped(serviceType, implementationType);
-                break;
-            case InstanceLifetime.Transient:
-                services.AddTransient(serviceType, implementationType);
-                break;
-            default:
-                throw new InvalidEnumArgumentException();
-        }
-    }
-
-    private static void RegisterKeyed(
-        IServiceCollection services,
-        Type serviceType,
-        Type implementationType,
-        InstanceLifetime lifetime,
-        string key,
-        bool tryAdd)
-    {
-        if (tryAdd)
-        {
-            switch (lifetime)
-            {
-                case InstanceLifetime.Singleton:
-                    services.TryAddKeyedSingleton(serviceType, key, implementationType);
-                    break;
-                case InstanceLifetime.Scoped:
-                    services.TryAddKeyedScoped(serviceType, key, implementationType);
-                    break;
-                case InstanceLifetime.Transient:
-                    services.TryAddKeyedTransient(serviceType, key, implementationType);
-                    break;
-                default:
-                    throw new InvalidEnumArgumentException();
-            }
-
-            return;
-        }
-
-        switch (lifetime)
-        {
-            case InstanceLifetime.Singleton:
-                services.AddKeyedSingleton(serviceType, key, implementationType);
-                break;
-            case InstanceLifetime.Scoped:
-                services.AddKeyedScoped(serviceType, key, implementationType);
-                break;
-            case InstanceLifetime.Transient:
-                services.AddKeyedTransient(serviceType, key, implementationType);
-                break;
-            default:
-                throw new InvalidEnumArgumentException();
-        }
-    }
-
-    private static void RegisterKeyedSelf(
-        IServiceCollection services,
-        Type implementationType,
-        InstanceLifetime lifetime,
-        string key,
-        bool tryAdd)
-    {
-        if (tryAdd)
-        {
-            switch (lifetime)
-            {
-                case InstanceLifetime.Singleton:
-                    services.TryAddKeyedSingleton(key, implementationType);
-                    break;
-                case InstanceLifetime.Scoped:
-                    services.TryAddKeyedScoped(implementationType, key);
-                    break;
-                case InstanceLifetime.Transient:
-                    services.TryAddKeyedTransient(implementationType, key);
-                    break;
-                default:
-                    throw new InvalidEnumArgumentException();
-            }
-
-            return;
-        }
-
-        switch (lifetime)
-        {
-            case InstanceLifetime.Singleton:
-                services.AddKeyedSingleton(key, implementationType);
-                break;
-            case InstanceLifetime.Scoped:
-                services.AddKeyedScoped(implementationType, key);
-                break;
-            case InstanceLifetime.Transient:
-                services.AddKeyedTransient(implementationType, key);
-                break;
-            default:
-                throw new InvalidEnumArgumentException();
-        }
-    }
-
-    private static IEnumerable<Attribute> GetAttributeImplementations(Type implType, Type targetType)
-    {
-        return implType.GetCustomAttributes()
-            .Where(attr => attr.GetType().IsGenericType && attr.GetType().GetGenericTypeDefinition() == targetType);
-    }
 }

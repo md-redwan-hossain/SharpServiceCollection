@@ -7,7 +7,7 @@ namespace ServiceRegistration.ModuleA;
 [ServiceRegistrationItem(Priority = 10)]
 public sealed class ModuleAServiceRegistration: IServiceRegistration<string>
 {
-    public Task RegisterAsync(IServiceCollection services, string context)
+    public Task RegisterAsync(IServiceCollection services, string context, CancellationToken cancellationToken = default)
     {
         return Task.CompletedTask;
     }

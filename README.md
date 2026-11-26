@@ -502,7 +502,17 @@ by implementation type name. Use a negative `Priority` when a registration shoul
 
 ### Enable the host project
 
-Set `ServiceRegistrationRoot` in the host project's `.csproj` file:
+Add `[assembly: ServiceRegistrationRoot]` in the host project's `AssemblyInfo.cs` *(recommended)*:
+
+```csharp
+using SharpServiceCollection.Attributes;
+
+[assembly: ServiceRegistrationRoot]
+```
+
+*(To opt an assembly out of service registration discovery, add `[assembly: DisableServiceRegistrationItemDiscovery]` in its `AssemblyInfo.cs`.)*
+
+Or set `ServiceRegistrationRoot` in the host project's `.csproj` file:
 
 ```xml
 

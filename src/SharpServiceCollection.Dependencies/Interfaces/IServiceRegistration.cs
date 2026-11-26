@@ -1,13 +1,13 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace SharpServiceCollection.Interfaces;
 
 public interface IServiceRegistration
 {
-    public Task RegisterAsync(IServiceCollection services);
+    Task RegisterAsync(IServiceCollection services, CancellationToken cancellationToken = default);
 }
 
 public interface IServiceRegistration<in TContext>
 {
-    public Task RegisterAsync(IServiceCollection services, TContext context);
+    Task RegisterAsync(IServiceCollection services, TContext context, CancellationToken cancellationToken = default);
 }

@@ -1,16 +1,31 @@
-﻿using SharpServiceCollection.Enums;
+using SharpServiceCollection.Enums;
 using SharpServiceCollection.Interfaces.Internal;
 
 namespace SharpServiceCollection.Attributes;
 
-[AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
-public class InjectableDependencyAttribute : Attribute, IServiceLifetime, IServiceKey, ITryAddService, IServicePriority
+[AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = true)]
+public sealed class InjectableDependencyAttribute : Attribute, IServiceLifetime, IServiceKey, ITryAddService, IServicePriority
 {
     public InstanceLifetime Lifetime { get; }
     public ResolveBy ResolveBy { get; }
     public string Key { get; set; }
-    public bool TryAdd { get; set; }
     public int Priority { get; set; }
+
+    private bool _tryAdd;
+    public bool TryAdd
+    {
+        get => _tryAdd;
+        set
+        {
+            if (!value && _enumerable)
+            {
+                throw new InvalidOperationException(
+                    $"{nameof(Enumerable)} can't be true when {nameof(TryAdd)} is false");
+            }
+
+            _tryAdd = value;
+        }
+    }
 
     private bool _enumerable;
     public bool Enumerable
@@ -18,7 +33,7 @@ public class InjectableDependencyAttribute : Attribute, IServiceLifetime, IServi
         get => _enumerable;
         set
         {
-            if (!TryAdd && value)
+            if (!_tryAdd && value)
             {
                 throw new InvalidOperationException(
                     $"{nameof(Enumerable)} can't be true when {nameof(TryAdd)} is false");
@@ -28,31 +43,38 @@ public class InjectableDependencyAttribute : Attribute, IServiceLifetime, IServi
         }
     }
 
-    /// <param name="lifetime">
-    /// Specifies the lifetime of the instance to be resolved.
-    /// </param>
-    /// 
-    /// <param name="resolveBy">
-    /// Specifies the dependency resolution approach.
-    /// </param>
-    ///    
     public InjectableDependencyAttribute(InstanceLifetime lifetime, ResolveBy resolveBy)
     {
         Lifetime = lifetime;
         ResolveBy = resolveBy;
         Key = string.Empty;
-        TryAdd = true;
-        Enumerable = false;
+        _tryAdd = true;
+        _enumerable = false;
     }
 }
 
-[AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
-public class InjectableDependencyAttribute<T> : Attribute, IServiceLifetime, IServiceKey, ITryAddService, IServicePriority
+[AttributeUsage(AttributeTargets.Class, Inherited = false, AllowMultiple = true)]
+public sealed class InjectableDependencyAttribute<T> : Attribute, IServiceLifetime, IServiceKey, ITryAddService, IServicePriority
 {
     public InstanceLifetime Lifetime { get; }
-    public bool TryAdd { get; set; }
     public string Key { get; set; }
     public int Priority { get; set; }
+
+    private bool _tryAdd;
+    public bool TryAdd
+    {
+        get => _tryAdd;
+        set
+        {
+            if (!value && _enumerable)
+            {
+                throw new InvalidOperationException(
+                    $"{nameof(Enumerable)} can't be true when {nameof(TryAdd)} is false");
+            }
+
+            _tryAdd = value;
+        }
+    }
 
     private bool _enumerable;
     public bool Enumerable
@@ -60,7 +82,7 @@ public class InjectableDependencyAttribute<T> : Attribute, IServiceLifetime, ISe
         get => _enumerable;
         set
         {
-            if (!TryAdd && value)
+            if (!_tryAdd && value)
             {
                 throw new InvalidOperationException(
                     $"{nameof(Enumerable)} can't be true when {nameof(TryAdd)} is false");
@@ -70,14 +92,11 @@ public class InjectableDependencyAttribute<T> : Attribute, IServiceLifetime, ISe
         }
     }
 
-    /// <param name="lifetime">
-    /// Specifies the lifetime of the instance to be resolved.
-    /// </param>
     public InjectableDependencyAttribute(InstanceLifetime lifetime)
     {
         Lifetime = lifetime;
-        TryAdd = true;
         Key = string.Empty;
-        Enumerable = false;
+        _tryAdd = true;
+        _enumerable = false;
     }
 }

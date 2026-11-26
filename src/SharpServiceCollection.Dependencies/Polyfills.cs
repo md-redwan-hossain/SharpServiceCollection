@@ -2,7 +2,6 @@
 #pragma warning disable IDE0130
 // ReSharper disable once CheckNamespace
 namespace System.Runtime.CompilerServices
-#pragma warning restore IDE0130
 {
     [AttributeUsage(AttributeTargets.All, Inherited = false)]
     internal sealed class CompilerFeatureRequiredAttribute : Attribute
@@ -19,11 +18,16 @@ namespace System.Runtime.CompilerServices
     [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Field | AttributeTargets.Property, Inherited = false)]
     internal sealed class RequiredMemberAttribute : Attribute;
 
-    [AttributeUsage(AttributeTargets.Constructor)]
-    internal sealed class SetsRequiredMembersAttribute : Attribute;
-
     internal static class IsExternalInit
     {
     }
 }
+
+// ReSharper disable once CheckNamespace
+namespace System.Diagnostics.CodeAnalysis
+{
+    [AttributeUsage(AttributeTargets.Constructor)]
+    internal sealed class SetsRequiredMembersAttribute : Attribute;
+}
+#pragma warning restore IDE0130
 #endif

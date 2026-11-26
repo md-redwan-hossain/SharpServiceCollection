@@ -63,9 +63,6 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         internal const string AddServicesMethodNamePrefix = "AddAttributedServicesFrom_";
     }
 
-    private const string HelpLinkUriFormat =
-        "https://github.com/md-redwan-hossain/SharpServiceCollection/blob/main/README.md#{0}";
-
     private const string EnumerableRequiresTryAddTitle = "Enumerable registration requires TryAdd";
 
     private const string EnumerableRequiresTryAddDescription =
@@ -94,7 +91,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: EnumerableRequiresTryAddDescription,
-        helpLinkUri: string.Format(HelpLinkUriFormat, "source-generated-service-registration"));
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
 
     private static readonly DiagnosticDescriptor MatchingInterfaceMissing = new(
         id: DiagnosticIds.MatchingInterfaceMissing,
@@ -104,7 +101,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: MatchingInterfaceMissingDescription,
-        helpLinkUri: string.Format(HelpLinkUriFormat, "source-generated-service-registration"));
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
 
     private static readonly DiagnosticDescriptor InvalidLifetime = new(
         id: DiagnosticIds.InvalidLifetime,
@@ -114,7 +111,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: InvalidLifetimeDescription,
-        helpLinkUri: string.Format(HelpLinkUriFormat, "source-generated-service-registration"));
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
 
     private static readonly DiagnosticDescriptor InvalidResolveBy = new(
         id: DiagnosticIds.InvalidResolveBy,
@@ -124,7 +121,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
         description: InvalidResolveByDescription,
-        helpLinkUri: string.Format(HelpLinkUriFormat, "source-generated-service-registration"));
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
 
     private static class DependencyInjection
     {
@@ -193,8 +190,12 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
         var combined = nonGenericStream
             .Collect()
+            .Select(static (arr, _) => new EquatableArray<TypeRegistrationResult>(arr))
             .WithTrackingName(TrackingNames.CollectNonGeneric)
-            .Combine(genericStream.Collect().WithTrackingName(TrackingNames.CollectGeneric))
+            .Combine(genericStream
+                .Collect()
+                .Select(static (arr, _) => new EquatableArray<TypeRegistrationResult>(arr))
+                .WithTrackingName(TrackingNames.CollectGeneric))
             .WithTrackingName(TrackingNames.CombineStreams)
             .Combine(assemblyName)
             .WithTrackingName(TrackingNames.CombineAssembly)
@@ -220,31 +221,39 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
     {
         if (ctx.TargetSymbol is not INamedTypeSymbol symbol)
         {
-            return new TypeRegistrationResult { Descriptors = [], Diagnostics = [] };
+            return new TypeRegistrationResult
+            {
+                Descriptors = EquatableArray<ServiceRegistrationDescriptor>.Empty,
+                Diagnostics = EquatableArray<PendingDiagnostic>.Empty
+            };
         }
 
         var registrations = new List<RegistrationModel>();
-        var diagnostics = new List<Diagnostic>();
+        var diagnostics = new List<PendingDiagnostic>();
         CollectRegistrations(ctx.Attributes, symbol, registrations, diagnostics);
 
         var descriptors = ExpandRegistrations(registrations, diagnostics);
 
         if (descriptors.Count == 0 && diagnostics.Count == 0)
         {
-            return new TypeRegistrationResult { Descriptors = [], Diagnostics = [] };
+            return new TypeRegistrationResult
+            {
+                Descriptors = EquatableArray<ServiceRegistrationDescriptor>.Empty,
+                Diagnostics = EquatableArray<PendingDiagnostic>.Empty
+            };
         }
 
         return new TypeRegistrationResult
         {
-            Descriptors = [..descriptors],
-            Diagnostics = [..diagnostics]
+            Descriptors = new EquatableArray<ServiceRegistrationDescriptor>([.. descriptors]),
+            Diagnostics = new EquatableArray<PendingDiagnostic>([.. diagnostics])
         };
     }
 
     private static void EmitGeneratedCode(
         SourceProductionContext context,
-        ImmutableArray<TypeRegistrationResult> nonGenericResults,
-        ImmutableArray<TypeRegistrationResult> genericResults,
+        EquatableArray<TypeRegistrationResult> nonGenericResults,
+        EquatableArray<TypeRegistrationResult> genericResults,
         string? assemblyName)
     {
         if (string.Equals(assemblyName, RuntimeAssemblyName, StringComparison.Ordinal))
@@ -269,7 +278,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
     }
 
     private static void CollectDescriptors(
-        ImmutableArray<TypeRegistrationResult> results,
+        EquatableArray<TypeRegistrationResult> results,
         List<ServiceRegistrationDescriptor> descriptors,
         HashSet<(string ServiceTypeName, string ImplementationTypeName, string Key,
             InstanceLifetime Lifetime, bool TryAdd, bool Enumerable)> seen,
@@ -277,9 +286,9 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
     {
         foreach (var result in results)
         {
-            foreach (var diagnostic in result.Diagnostics)
+            foreach (var diag in result.Diagnostics)
             {
-                context.ReportDiagnostic(diagnostic);
+                ReportPendingDiagnostic(context, diag);
             }
 
             foreach (var descriptor in result.Descriptors)
@@ -295,11 +304,31 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         }
     }
 
+    private static void ReportPendingDiagnostic(SourceProductionContext context, PendingDiagnostic diag)
+    {
+        var location = diag.Location?.ToLocation() ?? Location.None;
+        switch (diag.DiagnosticId)
+        {
+            case DiagnosticIds.EnumerableRequiresTryAdd:
+                context.ReportDiagnostic(Diagnostic.Create(EnumerableRequiresTryAdd, location, diag.Arg0));
+                break;
+            case DiagnosticIds.MatchingInterfaceMissing:
+                context.ReportDiagnostic(Diagnostic.Create(MatchingInterfaceMissing, location, diag.Arg0, diag.Arg1));
+                break;
+            case DiagnosticIds.InvalidLifetime:
+                context.ReportDiagnostic(Diagnostic.Create(InvalidLifetime, location, diag.Arg0, diag.Arg1));
+                break;
+            case DiagnosticIds.InvalidResolveBy:
+                context.ReportDiagnostic(Diagnostic.Create(InvalidResolveBy, location, diag.Arg0));
+                break;
+        }
+    }
+
     private static void CollectRegistrations(
         ImmutableArray<AttributeData> attributes,
         INamedTypeSymbol typeSymbol,
         ICollection<RegistrationModel> registrations,
-        ICollection<Diagnostic> diagnostics)
+        ICollection<PendingDiagnostic> diagnostics)
     {
         foreach (var attribute in attributes)
         {
@@ -343,7 +372,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
     private static RegistrationModel? CreateNonGenericRegistration(
         INamedTypeSymbol implementationType,
         AttributeData attribute,
-        ICollection<Diagnostic> diagnostics)
+        ICollection<PendingDiagnostic> diagnostics)
     {
         if (attribute.ConstructorArguments.Length != 2)
         {
@@ -352,20 +381,24 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
         if (!TryParseLifetime(attribute.ConstructorArguments[0], out var lifetime))
         {
-            diagnostics.Add(Diagnostic.Create(
-                InvalidLifetime,
-                attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation(),
-                attribute.ConstructorArguments[0].Value?.ToString() ?? "null",
-                implementationType.ToDisplayString()));
+            diagnostics.Add(new PendingDiagnostic
+            {
+                DiagnosticId = DiagnosticIds.InvalidLifetime,
+                Location = SourceLocationInfo.From(attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation()),
+                Arg0 = attribute.ConstructorArguments[0].Value?.ToString() ?? "null",
+                Arg1 = implementationType.ToDisplayString()
+            });
             return null;
         }
 
         if (!TryParseResolveBy(attribute.ConstructorArguments[1], out var resolveBy))
         {
-            diagnostics.Add(Diagnostic.Create(
-                InvalidResolveBy,
-                attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation(),
-                implementationType.ToDisplayString()));
+            diagnostics.Add(new PendingDiagnostic
+            {
+                DiagnosticId = DiagnosticIds.InvalidResolveBy,
+                Location = SourceLocationInfo.From(attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation()),
+                Arg0 = implementationType.ToDisplayString()
+            });
             return null;
         }
 
@@ -391,7 +424,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
     private static RegistrationModel? CreateGenericRegistration(
         INamedTypeSymbol implementationType,
         AttributeData attribute,
-        ICollection<Diagnostic> diagnostics)
+        ICollection<PendingDiagnostic> diagnostics)
     {
         if (attribute.ConstructorArguments.Length != 1)
         {
@@ -400,11 +433,13 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
         if (!TryParseLifetime(attribute.ConstructorArguments[0], out var lifetime))
         {
-            diagnostics.Add(Diagnostic.Create(
-                InvalidLifetime,
-                attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation(),
-                attribute.ConstructorArguments[0].Value?.ToString() ?? "null",
-                implementationType.ToDisplayString()));
+            diagnostics.Add(new PendingDiagnostic
+            {
+                DiagnosticId = DiagnosticIds.InvalidLifetime,
+                Location = SourceLocationInfo.From(attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation()),
+                Arg0 = attribute.ConstructorArguments[0].Value?.ToString() ?? "null",
+                Arg1 = implementationType.ToDisplayString()
+            });
             return null;
         }
 
@@ -512,7 +547,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
     private static IReadOnlyList<ServiceRegistrationDescriptor> ExpandRegistrations(
         IReadOnlyCollection<RegistrationModel> registrations,
-        ICollection<Diagnostic> diagnostics)
+        ICollection<PendingDiagnostic> diagnostics)
     {
         var output = new List<ServiceRegistrationDescriptor>();
 
@@ -520,10 +555,12 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         {
             if (registration is { TryAdd: false, Enumerable: true })
             {
-                diagnostics.Add(Diagnostic.Create(
-                    EnumerableRequiresTryAdd,
-                    registration.Location,
-                    registration.ImplementationType.ToDisplayString()));
+                diagnostics.Add(new PendingDiagnostic
+                {
+                    DiagnosticId = DiagnosticIds.EnumerableRequiresTryAdd,
+                    Location = SourceLocationInfo.From(registration.Location),
+                    Arg0 = registration.ImplementationType.ToDisplayString()
+                });
                 continue;
             }
 
@@ -550,11 +587,13 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                         .FirstOrDefault(i => i.Name == interfaceName);
                     if (matched is null)
                     {
-                        diagnostics.Add(Diagnostic.Create(
-                            MatchingInterfaceMissing,
-                            registration.Location,
-                            interfaceName,
-                            registration.ImplementationType.ToDisplayString()));
+                        diagnostics.Add(new PendingDiagnostic
+                        {
+                            DiagnosticId = DiagnosticIds.MatchingInterfaceMissing,
+                            Location = SourceLocationInfo.From(registration.Location),
+                            Arg0 = interfaceName,
+                            Arg1 = registration.ImplementationType.ToDisplayString()
+                        });
                         continue;
                     }
 
@@ -572,10 +611,12 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
 
                 default:
-                    diagnostics.Add(Diagnostic.Create(
-                        InvalidResolveBy,
-                        registration.Location,
-                        registration.ImplementationType.ToDisplayString()));
+                    diagnostics.Add(new PendingDiagnostic
+                    {
+                        DiagnosticId = DiagnosticIds.InvalidResolveBy,
+                        Location = SourceLocationInfo.From(registration.Location),
+                        Arg0 = registration.ImplementationType.ToDisplayString()
+                    });
                     break;
             }
         }

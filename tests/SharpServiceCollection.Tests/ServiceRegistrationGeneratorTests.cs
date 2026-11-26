@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
@@ -7,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using SharpServiceCollection.Attributes;
 using SharpServiceCollection.Generators;
 using Xunit;
+using static Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree;
 
 namespace SharpServiceCollection.Tests;
 
@@ -18,25 +20,26 @@ public sealed class ServiceRegistrationGeneratorTests
         var (aggregator, root) = RunRootGenerator(
             assemblyName: "Api.Host",
             source: """
-                using System.Threading.Tasks;
-                using Microsoft.Extensions.DependencyInjection;
-                using SharpServiceCollection.Attributes;
-                using SharpServiceCollection.Interfaces;
+                    using System.Threading;
+                    using System.Threading.Tasks;
+                    using Microsoft.Extensions.DependencyInjection;
+                    using SharpServiceCollection.Attributes;
+                    using SharpServiceCollection.Interfaces;
 
-                namespace Api.Host.ServiceRegistrations;
+                    namespace Api.Host.ServiceRegistrations;
 
-                [ServiceRegistrationItem]
-                public sealed class ConfigureApiSecurity : IServiceRegistration
-                {
-                    public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
-                }
+                    [ServiceRegistrationItem]
+                    public sealed class ConfigureApiSecurity : IServiceRegistration
+                    {
+                        public Task RegisterAsync(IServiceCollection services, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
 
-                [ServiceRegistrationItem(Priority = 1)]
-                public sealed class ConfigureOpenTelemetry : IServiceRegistration
-                {
-                    public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
-                }
-                """);
+                    [ServiceRegistrationItem(Priority = 1)]
+                    public sealed class ConfigureOpenTelemetry : IServiceRegistration
+                    {
+                        public Task RegisterAsync(IServiceCollection services, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                    """);
 
         Assert.Contains(
             "ServiceRegistrationAggregator_Api_Host",
@@ -46,11 +49,11 @@ public sealed class ServiceRegistrationGeneratorTests
         Assert.Contains("RegisterAsync_1_1", aggregator, StringComparison.Ordinal);
 
         Assert.Contains(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_1_1(services)",
+            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_1_1(services, cancellationToken)",
             root,
             StringComparison.Ordinal);
         Assert.Contains(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_0(services)",
+            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_0(services, cancellationToken)",
             root,
             StringComparison.Ordinal);
         Assert.DoesNotContain(
@@ -103,25 +106,25 @@ public sealed class ServiceRegistrationGeneratorTests
         var (_, root) = RunRootGenerator(
             assemblyName: "Api.Host",
             source: """
-                using System.Threading.Tasks;
-                using Microsoft.Extensions.DependencyInjection;
-                using SharpServiceCollection.Attributes;
-                using SharpServiceCollection.Interfaces;
+                    using System.Threading.Tasks;
+                    using Microsoft.Extensions.DependencyInjection;
+                    using SharpServiceCollection.Attributes;
+                    using SharpServiceCollection.Interfaces;
 
-                namespace Api.Host.ServiceRegistrations;
+                    namespace Api.Host.ServiceRegistrations;
 
-                [ServiceRegistrationItem]
-                public sealed class ConfigureMvc : IServiceRegistration
-                {
-                    public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
-                }
+                    [ServiceRegistrationItem]
+                    public sealed class ConfigureMvc : IServiceRegistration
+                    {
+                        public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
+                    }
 
-                [ServiceRegistrationItem(Priority = 1)]
-                public sealed class ConfigureOpenTelemetry : IServiceRegistration
-                {
-                    public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
-                }
-                """,
+                    [ServiceRegistrationItem(Priority = 1)]
+                    public sealed class ConfigureOpenTelemetry : IServiceRegistration
+                    {
+                        public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
+                    }
+                    """,
             additionalReferences: [moduleReference]);
 
         Assert.DoesNotContain("new global::Api.Host", root, StringComparison.Ordinal);
@@ -151,25 +154,25 @@ public sealed class ServiceRegistrationGeneratorTests
         var (aggregator, root) = RunRootGenerator(
             assemblyName: "Api.Host",
             source: """
-                using System.Threading.Tasks;
-                using Microsoft.Extensions.DependencyInjection;
-                using SharpServiceCollection.Attributes;
-                using SharpServiceCollection.Interfaces;
+                    using System.Threading.Tasks;
+                    using Microsoft.Extensions.DependencyInjection;
+                    using SharpServiceCollection.Attributes;
+                    using SharpServiceCollection.Interfaces;
 
-                namespace Api.Host.ServiceRegistrations;
+                    namespace Api.Host.ServiceRegistrations;
 
-                [ServiceRegistrationItem]
-                public sealed class ConfigureMvc : IServiceRegistration
-                {
-                    public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
-                }
+                    [ServiceRegistrationItem]
+                    public sealed class ConfigureMvc : IServiceRegistration
+                    {
+                        public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
+                    }
 
-                [ServiceRegistrationItem(Priority = -5)]
-                public sealed class ConfigureLate : IServiceRegistration
-                {
-                    public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
-                }
-                """);
+                    [ServiceRegistrationItem(Priority = -5)]
+                    public sealed class ConfigureLate : IServiceRegistration
+                    {
+                        public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
+                    }
+                    """);
 
         Assert.Contains("RegisterAsync_neg5_0", aggregator, StringComparison.Ordinal);
         Assert.Contains("RegisterAsync_0_1", aggregator, StringComparison.Ordinal);
@@ -191,7 +194,7 @@ public sealed class ServiceRegistrationGeneratorTests
     {
         var compilation = CSharpCompilation.Create(
             assemblyName: assemblyName,
-            syntaxTrees: [CSharpSyntaxTree.ParseText(source)],
+            syntaxTrees: [ParseText(source)],
             references: GetReferences(additionalReferences),
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
@@ -219,11 +222,145 @@ public sealed class ServiceRegistrationGeneratorTests
         return (aggregator.GetText().ToString(), root.GetText().ToString());
     }
 
+    [Fact]
+    public void AssemblyAttribute_ServiceRegistrationRoot_GeneratesRootExtensionWithoutBuildProperty()
+    {
+        const string source = """
+                              using System.Threading;
+                              using System.Threading.Tasks;
+                              using Microsoft.Extensions.DependencyInjection;
+                              using SharpServiceCollection.Attributes;
+                              using SharpServiceCollection.Interfaces;
+
+                              [assembly: ServiceRegistrationRoot]
+
+                              namespace DemoApp;
+
+                              [ServiceRegistrationItem]
+                              public sealed class AppRegistration : IServiceRegistration
+                              {
+                                  public Task RegisterAsync(IServiceCollection services, CancellationToken ct = default) => Task.CompletedTask;
+                              }
+                              """;
+
+        var compilation = CSharpCompilation.Create(
+            assemblyName: "DemoApp",
+            syntaxTrees: [ParseText(source, cancellationToken: TestContext.Current.CancellationToken)],
+            references: GetReferences(),
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new ServiceRegistrationGenerator());
+        driver = driver.RunGenerators(compilation, TestContext.Current.CancellationToken);
+        var runResult = driver.GetRunResult();
+
+        Assert.Contains(runResult.GeneratedTrees, t =>
+            t.FilePath.EndsWith("SharpServiceCollection.ServiceRegistration.g.cs", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AssemblyAttribute_DisableServiceRegistrationItemDiscovery_SuppressesGeneratedOutput()
+    {
+        const string source = """
+                              using System.Threading;
+                              using System.Threading.Tasks;
+                              using Microsoft.Extensions.DependencyInjection;
+                              using SharpServiceCollection.Attributes;
+                              using SharpServiceCollection.Interfaces;
+
+                              [assembly: ServiceRegistrationRoot]
+                              [assembly: DisableServiceRegistrationItemDiscovery]
+
+                              namespace DisabledApp;
+
+                              [ServiceRegistrationItem]
+                              public sealed class AppRegistration : IServiceRegistration
+                              {
+                                  public Task RegisterAsync(IServiceCollection services, CancellationToken ct = default) => Task.CompletedTask;
+                              }
+                              """;
+
+        var compilation = CSharpCompilation.Create(
+            assemblyName: "DisabledApp",
+            syntaxTrees: [ParseText(source, cancellationToken: TestContext.Current.CancellationToken)],
+            references: GetReferences(),
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(new ServiceRegistrationGenerator());
+        driver = driver.RunGenerators(compilation, TestContext.Current.CancellationToken);
+        var runResult = driver.GetRunResult();
+
+        Assert.Empty(runResult.GeneratedTrees);
+    }
+
+    [Fact]
+    public void IncrementalCaching_UnrelatedEdit_ReusesCachedOutputs()
+    {
+        const string regSource = """
+                                 using System.Threading;
+                                 using System.Threading.Tasks;
+                                 using Microsoft.Extensions.DependencyInjection;
+                                 using SharpServiceCollection.Attributes;
+                                 using SharpServiceCollection.Interfaces;
+
+                                 [assembly: ServiceRegistrationRoot]
+
+                                 namespace CacheDemo;
+
+                                 [ServiceRegistrationItem]
+                                 public sealed class AppRegistration : IServiceRegistration
+                                 {
+                                     public Task RegisterAsync(IServiceCollection services, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                                 }
+                                 """;
+
+        var regTree = ParseText(regSource, path: "AppRegistration.cs",
+            cancellationToken: TestContext.Current.CancellationToken);
+        var helperTree = ParseText("namespace CacheDemo; public sealed class Helper { }",
+            path: "Helper.cs", cancellationToken: TestContext.Current.CancellationToken);
+
+        var compilation = CSharpCompilation.Create(
+            assemblyName: "CacheDemo",
+            syntaxTrees: [regTree, helperTree],
+            references: GetReferences(),
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            generators:
+            [
+                new ServiceRegistrationGenerator().AsSourceGenerator(),
+                new InjectableDependencyGenerator().AsSourceGenerator()
+            ],
+            driverOptions: new GeneratorDriverOptions(default, trackIncrementalGeneratorSteps: true));
+
+        driver = driver.RunGenerators(compilation, TestContext.Current.CancellationToken);
+
+        var updatedHelper =
+            ParseText("namespace CacheDemo; public sealed class Helper { public int X => 42; }", path: "Helper.cs",
+                cancellationToken: TestContext.Current.CancellationToken);
+        driver = driver.RunGenerators(compilation.ReplaceSyntaxTree(helperTree, updatedHelper),
+            TestContext.Current.CancellationToken);
+
+        var runResult = driver.GetRunResult();
+        foreach (var genResult in runResult.Results)
+        {
+            var outputSteps = genResult.TrackedOutputSteps
+                .SelectMany(kv => kv.Value)
+                .SelectMany(step => step.Outputs)
+                .ToList();
+
+            Assert.NotEmpty(outputSteps);
+            Assert.All(outputSteps, output =>
+                Assert.True(
+                    output.Reason is IncrementalStepRunReason.Cached or IncrementalStepRunReason.Unchanged,
+                    $"Expected Cached/Unchanged for {genResult.Generator.GetGeneratorType().Name}, got {output.Reason}"));
+        }
+    }
+
     private static MetadataReference CompileModuleAggregator(string source)
     {
         var compilation = CSharpCompilation.Create(
             assemblyName: "Common.Application",
-            syntaxTrees: [CSharpSyntaxTree.ParseText(source)],
+            syntaxTrees: [ParseText(source)],
             references: GetReferences(),
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
@@ -254,7 +391,7 @@ public sealed class ServiceRegistrationGeneratorTests
             references.AddRange(additional);
         }
 
-        return [..references];
+        return [.. references];
     }
 
     private sealed class TestAnalyzerConfigOptionsProvider(Dictionary<string, string> globalOptions)
@@ -273,7 +410,9 @@ public sealed class ServiceRegistrationGeneratorTests
     {
         private readonly ReadOnlyDictionary<string, string> _options = new(options);
 
-        public override bool TryGetValue(string key, out string value) =>
-            _options.TryGetValue(key, out value!);
+        public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value)
+        {
+            return _options.TryGetValue(key, out value);
+        }
     }
 }
