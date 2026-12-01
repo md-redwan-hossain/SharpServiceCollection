@@ -6,7 +6,7 @@ namespace TrialWebApi;
 [ServiceRegistrationItem]
 public sealed class LocalServiceRegistration : IServiceRegistration
 {
-    public Task RegisterAsync(IServiceCollection services, CancellationToken cancellationToken = default)
+    public Task RegisterAsync(IServiceCollection services)
     {
         services.AddSingleton<LocalService>();
         return Task.CompletedTask;

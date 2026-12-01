@@ -4,7 +4,7 @@
         <TargetFramework>netstandard2.0</TargetFramework>
         <LangVersion>latest</LangVersion>
         <Nullable>enable</Nullable>
-        <Version>1.2.0</Version>
+        <Version>1.3.0</Version>
         <Title>SharpServiceCollection</Title>
         <Authors>Md. Redwan Hossain</Authors>
         <Copyright>Copyright (c) Md. Redwan Hossain</Copyright>
@@ -60,6 +60,14 @@
             <Pack>True</Pack>
             <Link>README.md</Link>
             <PackagePath>.</PackagePath>
+        </None>
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="..\..\skills\sharp-service-collection\**\*">
+            <Pack>True</Pack>
+            <Link>skills\sharp-service-collection\%(RecursiveDir)%(Filename)%(Extension)</Link>
+            <PackagePath>skills\sharp-service-collection\%(RecursiveDir)%(Filename)%(Extension)</PackagePath>
         </None>
     </ItemGroup>
 

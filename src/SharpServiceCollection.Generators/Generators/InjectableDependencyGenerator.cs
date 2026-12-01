@@ -1,13 +1,11 @@
 using System.Collections.Immutable;
 using System.Text;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 using SharpServiceCollection.Attributes;
 using SharpServiceCollection.Constants;
 using SharpServiceCollection.Enums;
-using SharpServiceCollection.Helpers;
 using SharpServiceCollection.InternalTypes;
 
 namespace SharpServiceCollection.Generators;
@@ -16,22 +14,28 @@ namespace SharpServiceCollection.Generators;
 public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 {
     private const string RuntimeAssemblyName = "SharpServiceCollection";
-    private const string DisablePropertyName =
-        "build_property.DisableInjectableDependencyDiscovery";
-    private const string DisableDiscoveryAttributeName =
-        nameof(DisableInjectableDependencyDiscoveryAttribute);
+    private const string DisablePropertyName = "build_property.DisableInjectableDependencyDiscovery";
+    private const string DisableDiscoveryAttributeName = nameof(DisableInjectableDependencyDiscoveryAttribute);
     private const string GeneratedFileName = "SharpServiceCollection.InjectableDependency.Generated.g.cs";
-    private const string UnsupportedLifetimeMessage = "Unsupported lifetime";
     private const string InterfaceNamePrefix = "I";
-    private const string Indent = "        ";
-    private const string TypeOfPrefix = "typeof(";
-    private const string TypeOfSuffix = ")";
 
     private const string NonGenericAttributeMetadataName =
         "SharpServiceCollection.Attributes.InjectableDependencyAttribute";
-
     private const string GenericAttributeMetadataName =
         "SharpServiceCollection.Attributes.InjectableDependencyAttribute`1";
+
+    private static readonly HashSet<string> IgnoredFrameworkInterfaces = new(StringComparer.Ordinal)
+    {
+        "System.IDisposable",
+        "System.IAsyncDisposable",
+        "System.ICloneable",
+        "System.IComparable",
+        "System.IComparable`1",
+        "System.IEquatable`1",
+        "System.Collections.IStructuralComparable",
+        "System.Collections.IStructuralEquatable",
+        "System.Runtime.Serialization.ISerializable"
+    };
 
     private static class TrackingNames
     {
@@ -57,113 +61,65 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         internal const string Priority = nameof(InjectableDependencyAttribute.Priority);
     }
 
-    private static class GeneratedCode
-    {
-        internal const string Namespace = "SharpServiceCollection.Generated";
-        internal const string ExtensionsClassName = "GeneratedServiceCollectionExtensions";
-        internal const string AddServicesMethodName = "AddAttributedServices";
-        internal const string AddServicesMethodNamePrefix = "AddAttributedServicesFrom_";
-    }
-
-    private const string EnumerableRequiresTryAddTitle = "Enumerable registration requires TryAdd";
-
-    private const string EnumerableRequiresTryAddDescription =
-        "When Enumerable is true, registrations must use TryAdd so duplicate implementations can coexist.";
-
-    private const string MatchingInterfaceMissingTitle = "Matching interface not found";
-
-    private const string MatchingInterfaceMissingDescription =
-        "ResolveBy.MatchingInterface expects a public interface named I{TypeName}.";
-
-    private const string InvalidLifetimeTitle = "Unsupported InjectableDependency lifetime";
-
-    private const string InvalidLifetimeDescription =
-        "Lifetime must be Singleton, Scoped, or Transient.";
-
-    private const string InvalidResolveByTitle = "Unsupported InjectableDependency resolve strategy";
-
-    private const string InvalidResolveByDescription =
-        "ResolveBy must be Self, ImplementedInterface, or MatchingInterface.";
-
     private static readonly DiagnosticDescriptor EnumerableRequiresTryAdd = new(
         id: DiagnosticIds.EnumerableRequiresTryAdd,
-        title: EnumerableRequiresTryAddTitle,
+        title: "Enumerable registration requires TryAdd",
         messageFormat: "Enumerable=true requires TryAdd=true for '{0}'",
         category: SharedConsts.DiagnosticCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: EnumerableRequiresTryAddDescription,
-        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
+        description: "When Enumerable is true, registrations must use TryAdd so duplicate implementations can coexist.",
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, SharedConsts.SourceGeneratedHelpAnchor));
 
     private static readonly DiagnosticDescriptor MatchingInterfaceMissing = new(
         id: DiagnosticIds.MatchingInterfaceMissing,
-        title: MatchingInterfaceMissingTitle,
+        title: "Matching interface not found",
         messageFormat: "ResolveBy.MatchingInterface requires interface '{0}' on '{1}'",
         category: SharedConsts.DiagnosticCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: MatchingInterfaceMissingDescription,
-        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
+        description: "ResolveBy.MatchingInterface expects an interface named I{TypeName}.",
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, SharedConsts.SourceGeneratedHelpAnchor));
 
     private static readonly DiagnosticDescriptor InvalidLifetime = new(
         id: DiagnosticIds.InvalidLifetime,
-        title: InvalidLifetimeTitle,
+        title: "Unsupported InjectableDependency lifetime",
         messageFormat: "Unsupported lifetime '{0}' on '{1}'",
         category: SharedConsts.DiagnosticCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: InvalidLifetimeDescription,
-        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
+        description: "Lifetime must be Singleton, Scoped, or Transient.",
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, SharedConsts.SourceGeneratedHelpAnchor));
 
     private static readonly DiagnosticDescriptor InvalidResolveBy = new(
         id: DiagnosticIds.InvalidResolveBy,
-        title: InvalidResolveByTitle,
+        title: "Unsupported InjectableDependency resolve strategy",
         messageFormat: "Unsupported resolve strategy on '{0}'",
         category: SharedConsts.DiagnosticCategory,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: InvalidResolveByDescription,
-        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, "source-generated-service-registration"));
+        description: "ResolveBy must be Self, ImplementedInterface, or MatchingInterface.",
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, SharedConsts.SourceGeneratedHelpAnchor));
 
-    private static class DependencyInjection
-    {
-        internal const string ServiceCollectionType =
-            "global::Microsoft.Extensions.DependencyInjection.IServiceCollection";
+    private static readonly DiagnosticDescriptor ImplementationMustBeConcreteAndAccessible = new(
+        id: DiagnosticIds.ImplementationMustBeConcreteAndAccessible,
+        title: "InjectableDependency target must be concrete and accessible",
+        messageFormat: "Type '{0}' cannot be registered because it is abstract, static, file-local, or not accessible from generated code",
+        category: SharedConsts.DiagnosticCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Classes marked with [InjectableDependency] must be non-abstract, non-static, and public or internal.",
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, SharedConsts.SourceGeneratedHelpAnchor));
 
-        internal const string ServiceDescriptorType =
-            "global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor";
-
-        internal const string ServiceLifetimeType =
-            "global::Microsoft.Extensions.DependencyInjection.ServiceLifetime";
-
-        internal const string TryAddEnumerableMethod = "TryAddEnumerable";
-        internal const string DescribeMethod = "Describe";
-
-        internal static class Methods
-        {
-            internal const string TryAddSingleton = "TryAddSingleton";
-            internal const string TryAddScoped = "TryAddScoped";
-            internal const string TryAddTransient = "TryAddTransient";
-            internal const string AddSingleton = "AddSingleton";
-            internal const string AddScoped = "AddScoped";
-            internal const string AddTransient = "AddTransient";
-            internal const string TryAddKeyedSingleton = "TryAddKeyedSingleton";
-            internal const string TryAddKeyedScoped = "TryAddKeyedScoped";
-            internal const string TryAddKeyedTransient = "TryAddKeyedTransient";
-            internal const string AddKeyedSingleton = "AddKeyedSingleton";
-            internal const string AddKeyedScoped = "AddKeyedScoped";
-            internal const string AddKeyedTransient = "AddKeyedTransient";
-        }
-
-        internal static class Lifetimes
-        {
-            internal const string Singleton = nameof(InstanceLifetime.Singleton);
-            internal const string Scoped = nameof(InstanceLifetime.Scoped);
-            internal const string Transient = nameof(InstanceLifetime.Transient);
-        }
-    }
-
-
+    private static readonly DiagnosticDescriptor ServiceTypeNotAssignable = new(
+        id: DiagnosticIds.ServiceTypeNotAssignable,
+        title: "Implementation is not assignable to service type",
+        messageFormat: "Type '{0}' does not implement or inherit '{1}'",
+        category: SharedConsts.DiagnosticCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "The class marked with [InjectableDependency<T>] must implement or inherit T.",
+        helpLinkUri: string.Format(SharedConsts.HelpLinkUriFormat, SharedConsts.SourceGeneratedHelpAnchor));
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
@@ -261,6 +217,23 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
             };
         }
 
+        if (symbol.IsAbstract || symbol.IsStatic || !IsAccessibleFromGeneratedCode(symbol))
+        {
+            var location = SourceLocationInfo.From(
+                symbol.Locations.Length == 0 ? null : symbol.Locations[0]);
+            return new TypeRegistrationResult
+            {
+                Descriptors = EquatableArray<ServiceRegistrationDescriptor>.Empty,
+                Diagnostics = new EquatableArray<PendingDiagnostic>(
+                    ImmutableArray.Create(new PendingDiagnostic
+                    {
+                        DiagnosticId = DiagnosticIds.ImplementationMustBeConcreteAndAccessible,
+                        Location = location,
+                        Arg0 = symbol.ToDisplayString()
+                    }))
+            };
+        }
+
         var registrations = new List<RegistrationModel>();
         var diagnostics = new List<PendingDiagnostic>();
         CollectRegistrations(ctx.Attributes, symbol, registrations, diagnostics, cancellationToken);
@@ -276,6 +249,24 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         };
     }
 
+    private static bool IsAccessibleFromGeneratedCode(INamedTypeSymbol symbol)
+    {
+        if (symbol.IsFileLocal)
+        {
+            return false;
+        }
+
+        for (INamedTypeSymbol? current = symbol; current is not null; current = current.ContainingType)
+        {
+            if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static void EmitGeneratedCode(
         SourceProductionContext context,
         EquatableArray<TypeRegistrationResult> nonGenericResults,
@@ -287,27 +278,39 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
             return;
         }
 
-        var descriptors = new List<ServiceRegistrationDescriptor>();
+        var rawDescriptors = new List<ServiceRegistrationDescriptor>();
+        CollectRawDescriptors(nonGenericResults, rawDescriptors, context);
+        CollectRawDescriptors(genericResults, rawDescriptors, context);
+
+        rawDescriptors.Sort(static (a, b) =>
+        {
+            var cmp = b.Priority.CompareTo(a.Priority);
+            return cmp != 0
+                ? cmp
+                : StringComparer.Ordinal.Compare(a.ImplementationNameSortKey, b.ImplementationNameSortKey);
+        });
+
+        var deduped = new List<ServiceRegistrationDescriptor>(rawDescriptors.Count);
         var seen = new HashSet<(string ServiceTypeName, string ImplementationTypeName, string Key,
             InstanceLifetime Lifetime, bool TryAdd, bool Enumerable)>();
 
-        CollectDescriptors(nonGenericResults, descriptors, seen, context);
-        CollectDescriptors(genericResults, descriptors, seen, context);
+        foreach (var descriptor in rawDescriptors)
+        {
+            var key = (descriptor.ServiceTypeName, descriptor.ImplementationTypeName, descriptor.Key,
+                descriptor.Lifetime, descriptor.TryAdd, descriptor.Enumerable);
+            if (seen.Add(key))
+            {
+                deduped.Add(descriptor);
+            }
+        }
 
-        var sorted = descriptors
-            .OrderByDescending(r => r.Priority)
-            .ThenBy(r => r.ImplementationNameSortKey, StringComparer.Ordinal)
-            .ToList();
-
-        var generatedSource = BuildSource(sorted, assemblyName);
+        var generatedSource = InjectableDependencyEmitter.BuildSource(deduped, assemblyName);
         context.AddSource(GeneratedFileName, SourceText.From(generatedSource, Encoding.UTF8));
     }
 
-    private static void CollectDescriptors(
+    private static void CollectRawDescriptors(
         EquatableArray<TypeRegistrationResult> results,
         List<ServiceRegistrationDescriptor> descriptors,
-        HashSet<(string ServiceTypeName, string ImplementationTypeName, string Key,
-            InstanceLifetime Lifetime, bool TryAdd, bool Enumerable)> seen,
         SourceProductionContext context)
     {
         foreach (var result in results)
@@ -319,13 +322,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
             foreach (var descriptor in result.Descriptors)
             {
-                var key = (descriptor.ServiceTypeName, descriptor.ImplementationTypeName, descriptor.Key,
-                    descriptor.Lifetime, descriptor.TryAdd, descriptor.Enumerable);
-
-                if (seen.Add(key))
-                {
-                    descriptors.Add(descriptor);
-                }
+                descriptors.Add(descriptor);
             }
         }
     }
@@ -348,6 +345,12 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                 break;
             case DiagnosticIds.InvalidResolveBy:
                 context.ReportDiagnostic(Diagnostic.Create(InvalidResolveBy, location, diagnostic.Arg0));
+                break;
+            case DiagnosticIds.ImplementationMustBeConcreteAndAccessible:
+                context.ReportDiagnostic(Diagnostic.Create(ImplementationMustBeConcreteAndAccessible, location, diagnostic.Arg0));
+                break;
+            case DiagnosticIds.ServiceTypeNotAssignable:
+                context.ReportDiagnostic(Diagnostic.Create(ServiceTypeNotAssignable, location, diagnostic.Arg0, diagnostic.Arg1));
                 break;
         }
     }
@@ -387,17 +390,13 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         }
     }
 
-    private static bool IsNonGenericInjectableDependencyAttribute(INamedTypeSymbol attributeClass)
-    {
-        return attributeClass is { IsGenericType: false, Name: AttributeMetadata.Name }
-               && attributeClass.ContainingNamespace.ToDisplayString() == AttributeMetadata.Namespace;
-    }
+    private static bool IsNonGenericInjectableDependencyAttribute(INamedTypeSymbol attributeClass) =>
+        attributeClass is { IsGenericType: false, Name: AttributeMetadata.Name }
+        && attributeClass.ContainingNamespace.ToDisplayString() == AttributeMetadata.Namespace;
 
-    private static bool IsGenericInjectableDependencyAttribute(INamedTypeSymbol attributeClass)
-    {
-        return attributeClass is { IsGenericType: true, ConstructedFrom.Name: AttributeMetadata.Name }
-               && attributeClass.ConstructedFrom.ContainingNamespace.ToDisplayString() == AttributeMetadata.Namespace;
-    }
+    private static bool IsGenericInjectableDependencyAttribute(INamedTypeSymbol attributeClass) =>
+        attributeClass is { IsGenericType: true, ConstructedFrom.Name: AttributeMetadata.Name }
+        && attributeClass.ConstructedFrom.ContainingNamespace.ToDisplayString() == AttributeMetadata.Namespace;
 
     private static RegistrationModel? CreateNonGenericRegistration(
         INamedTypeSymbol implementationType,
@@ -432,21 +431,16 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
             return null;
         }
 
-        var tryAdd = GetNamedBool(attribute, AttributeProperties.TryAdd, defaultValue: true);
-        var enumerable = GetNamedBool(attribute, AttributeProperties.Enumerable, defaultValue: false);
-        var key = GetNamedString(attribute, AttributeProperties.Key);
-        var priority = GetNamedInt(attribute, AttributeProperties.Priority, defaultValue: 0);
-
         return new RegistrationModel
         {
             ImplementationType = implementationType,
             ExplicitServiceType = null,
             ResolveBy = resolveBy,
             Lifetime = lifetime,
-            TryAdd = tryAdd,
-            Enumerable = enumerable,
-            Key = key,
-            Priority = priority,
+            TryAdd = GetNamedBool(attribute, AttributeProperties.TryAdd, defaultValue: true),
+            Enumerable = GetNamedBool(attribute, AttributeProperties.Enumerable, defaultValue: false),
+            Key = GetNamedString(attribute, AttributeProperties.Key),
+            Priority = GetNamedInt(attribute, AttributeProperties.Priority, defaultValue: 0),
             Location = attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation()
         };
     }
@@ -480,21 +474,16 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
             return null;
         }
 
-        var tryAdd = GetNamedBool(attribute, AttributeProperties.TryAdd, defaultValue: true);
-        var enumerable = GetNamedBool(attribute, AttributeProperties.Enumerable, defaultValue: false);
-        var key = GetNamedString(attribute, AttributeProperties.Key);
-        var priority = GetNamedInt(attribute, AttributeProperties.Priority, defaultValue: 0);
-
         return new RegistrationModel
         {
             ImplementationType = implementationType,
             ExplicitServiceType = explicitServiceType,
             ResolveBy = default,
             Lifetime = lifetime,
-            TryAdd = tryAdd,
-            Enumerable = enumerable,
-            Key = key,
-            Priority = priority,
+            TryAdd = GetNamedBool(attribute, AttributeProperties.TryAdd, defaultValue: true),
+            Enumerable = GetNamedBool(attribute, AttributeProperties.Enumerable, defaultValue: false),
+            Key = GetNamedString(attribute, AttributeProperties.Key),
+            Priority = GetNamedInt(attribute, AttributeProperties.Priority, defaultValue: 0),
             Location = attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation()
         };
     }
@@ -599,10 +588,24 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
             if (registration.ExplicitServiceType is not null)
             {
-                output.Add(ToDescriptor(registration.ExplicitServiceType, registration.ImplementationType,
-                    registration));
+                if (!IsAssignableTo(registration.ImplementationType, registration.ExplicitServiceType))
+                {
+                    diagnostics.Add(new PendingDiagnostic
+                    {
+                        DiagnosticId = DiagnosticIds.ServiceTypeNotAssignable,
+                        Location = SourceLocationInfo.From(registration.Location),
+                        Arg0 = registration.ImplementationType.ToDisplayString(),
+                        Arg1 = registration.ExplicitServiceType.ToDisplayString()
+                    });
+                    continue;
+                }
+
+                output.Add(ToDescriptor(registration.ExplicitServiceType, registration.ImplementationType, registration));
                 continue;
             }
+
+            var isOpenGeneric = registration.ImplementationType.IsGenericType &&
+                                registration.ImplementationType.TypeParameters.Length > 0;
 
             switch (registration.ResolveBy)
             {
@@ -616,8 +619,9 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                 case ResolveBy.MatchingInterface:
                 {
                     var interfaceName = $"{InterfaceNamePrefix}{registration.ImplementationType.Name}";
-                    var matched = registration.ImplementationType.Interfaces
-                        .FirstOrDefault(i => i.Name == interfaceName);
+                    var matched = registration.ImplementationType.AllInterfaces
+                        .FirstOrDefault(i => i.Name == interfaceName &&
+                            (!isOpenGeneric || i.TypeParameters.Length == registration.ImplementationType.TypeParameters.Length));
                     if (matched is null)
                     {
                         diagnostics.Add(new PendingDiagnostic
@@ -635,13 +639,23 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                 }
 
                 case ResolveBy.ImplementedInterface:
-                    foreach (var interfaceType in registration.ImplementationType.Interfaces)
+                    foreach (var interfaceType in registration.ImplementationType.AllInterfaces)
                     {
+                        if (IsIgnoredFrameworkInterface(interfaceType))
+                        {
+                            continue;
+                        }
+
+                        if (isOpenGeneric &&
+                            interfaceType.TypeParameters.Length != registration.ImplementationType.TypeParameters.Length)
+                        {
+                            continue;
+                        }
+
                         output.Add(ToDescriptor(interfaceType, registration.ImplementationType, registration));
                     }
 
                     break;
-
 
                 default:
                     diagnostics.Add(new PendingDiagnostic
@@ -657,145 +671,70 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         return output;
     }
 
+    private static bool IsAssignableTo(INamedTypeSymbol implType, INamedTypeSymbol serviceType)
+    {
+        if (SymbolEqualityComparer.Default.Equals(implType, serviceType))
+        {
+            return true;
+        }
+
+        foreach (var iface in implType.AllInterfaces)
+        {
+            if (SymbolEqualityComparer.Default.Equals(iface, serviceType))
+            {
+                return true;
+            }
+        }
+
+        for (var current = implType.BaseType; current is not null; current = current.BaseType)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current, serviceType))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsIgnoredFrameworkInterface(INamedTypeSymbol interfaceType)
+    {
+        var original = interfaceType.OriginalDefinition;
+        var metadataName = original.ContainingNamespace.IsGlobalNamespace
+            ? original.MetadataName
+            : $"{original.ContainingNamespace.ToDisplayString()}.{original.MetadataName}";
+        return IgnoredFrameworkInterfaces.Contains(metadataName);
+    }
+
+    private static string FormatTypeForTypeOf(INamedTypeSymbol type, bool asOpenGeneric)
+    {
+        if (asOpenGeneric && type.IsGenericType)
+        {
+            return type.ConstructUnboundGenericType().ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        }
+
+        return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+    }
+
     private static ServiceRegistrationDescriptor ToDescriptor(
         INamedTypeSymbol serviceType,
         INamedTypeSymbol implementationType,
         RegistrationModel registration)
     {
+        var isOpenGeneric = implementationType.IsGenericType && implementationType.TypeParameters.Length > 0;
+        var implTypeName = FormatTypeForTypeOf(implementationType, isOpenGeneric);
+        var serviceTypeName = FormatTypeForTypeOf(serviceType, isOpenGeneric);
+
         return new ServiceRegistrationDescriptor
         {
-            ServiceTypeName = serviceType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-            ImplementationTypeName = implementationType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+            ServiceTypeName = serviceTypeName,
+            ImplementationTypeName = implTypeName,
             Lifetime = registration.Lifetime,
             TryAdd = registration.TryAdd,
             Enumerable = registration.Enumerable,
             Key = registration.Key,
             Priority = registration.Priority,
-            ImplementationNameSortKey = implementationType.Name
-        };
-    }
-
-    private static string BuildSource(IReadOnlyCollection<ServiceRegistrationDescriptor> registrations,
-        string? assemblyName)
-    {
-        var sanitisedAssemblyName = AssemblyNameSanitizer.Sanitize(assemblyName);
-        var assemblySpecificMethodName = $"{GeneratedCode.AddServicesMethodNamePrefix}{sanitisedAssemblyName}";
-        var registrationsSource = BuildRegistrationsSource(registrations);
-
-        return $$"""
-                 // <auto-generated />
-                 #nullable enable
-                 using Microsoft.Extensions.DependencyInjection;
-                 using Microsoft.Extensions.DependencyInjection.Extensions;
-
-                 namespace {{GeneratedCode.Namespace}};
-
-                 public static class {{GeneratedCode.ExtensionsClassName}}
-                 {
-                     internal static {{DependencyInjection.ServiceCollectionType}} {{GeneratedCode.AddServicesMethodName}}(
-                                              this {{DependencyInjection.ServiceCollectionType}} services)
-                         => services.{{assemblySpecificMethodName}}();
-
-                     public static {{DependencyInjection.ServiceCollectionType}} {{assemblySpecificMethodName}}(
-                                              this {{DependencyInjection.ServiceCollectionType}} services)
-                     {
-                 {{registrationsSource}}
-                 {{Indent}}return services;
-                     }
-                 }
-
-                 """;
-    }
-
-    private static string BuildRegistrationsSource(IReadOnlyCollection<ServiceRegistrationDescriptor> registrations)
-    {
-        var builder = new StringBuilder();
-        foreach (var registration in registrations)
-        {
-            AppendRegistration(builder, registration);
-        }
-
-        return builder.ToString();
-    }
-
-    private static void AppendRegistration(StringBuilder builder, ServiceRegistrationDescriptor registration)
-    {
-        if (!string.IsNullOrEmpty(registration.Key))
-        {
-            AppendKeyedRegistration(builder, registration);
-            return;
-        }
-
-        var serviceType = TypeOfExpression(registration.ServiceTypeName);
-        var implType = TypeOfExpression(registration.ImplementationTypeName);
-
-        if (registration is { TryAdd: true, Enumerable: true })
-        {
-            var lifetimeName = ToServiceLifetimeName(registration.Lifetime);
-            builder.AppendLine(
-                $"{Indent}services.{DependencyInjection.TryAddEnumerableMethod}({DependencyInjection.ServiceDescriptorType}.{DependencyInjection.DescribeMethod}({serviceType}, {implType}, {DependencyInjection.ServiceLifetimeType}.{lifetimeName}));");
-            return;
-        }
-
-        var methodName = GetNonKeyedMethodName(registration.Lifetime, registration.TryAdd);
-        var arguments = registration.ServiceTypeName == registration.ImplementationTypeName
-            ? serviceType
-            : $"{serviceType}, {implType}";
-        builder.AppendLine($"{Indent}services.{methodName}({arguments});");
-    }
-
-    private static void AppendKeyedRegistration(StringBuilder builder, ServiceRegistrationDescriptor registration)
-    {
-        var keyLiteral = SymbolDisplay.FormatLiteral(registration.Key, quote: true);
-        var methodName = GetKeyedMethodName(registration.Lifetime, registration.TryAdd);
-        var serviceType = TypeOfExpression(registration.ServiceTypeName);
-        var implType = TypeOfExpression(registration.ImplementationTypeName);
-        var arguments = registration.ServiceTypeName == registration.ImplementationTypeName
-            ? $"{serviceType}, {keyLiteral}"
-            : $"{serviceType}, {keyLiteral}, {implType}";
-
-        builder.AppendLine($"{Indent}services.{methodName}({arguments});");
-    }
-
-    private static string TypeOfExpression(string typeName)
-        => $"{TypeOfPrefix}{typeName}{TypeOfSuffix}";
-
-    private static string GetNonKeyedMethodName(InstanceLifetime lifetime, bool tryAdd)
-    {
-        return (lifetime, tryAdd) switch
-        {
-            (InstanceLifetime.Singleton, true) => DependencyInjection.Methods.TryAddSingleton,
-            (InstanceLifetime.Scoped, true) => DependencyInjection.Methods.TryAddScoped,
-            (InstanceLifetime.Transient, true) => DependencyInjection.Methods.TryAddTransient,
-            (InstanceLifetime.Singleton, false) => DependencyInjection.Methods.AddSingleton,
-            (InstanceLifetime.Scoped, false) => DependencyInjection.Methods.AddScoped,
-            (InstanceLifetime.Transient, false) => DependencyInjection.Methods.AddTransient,
-            _ => throw new InvalidOperationException(UnsupportedLifetimeMessage)
-        };
-    }
-
-    private static string GetKeyedMethodName(InstanceLifetime lifetime, bool tryAdd)
-    {
-        return (lifetime, tryAdd) switch
-        {
-            (InstanceLifetime.Singleton, true) => DependencyInjection.Methods.TryAddKeyedSingleton,
-            (InstanceLifetime.Scoped, true) => DependencyInjection.Methods.TryAddKeyedScoped,
-            (InstanceLifetime.Transient, true) => DependencyInjection.Methods.TryAddKeyedTransient,
-            (InstanceLifetime.Singleton, false) => DependencyInjection.Methods.AddKeyedSingleton,
-            (InstanceLifetime.Scoped, false) => DependencyInjection.Methods.AddKeyedScoped,
-            (InstanceLifetime.Transient, false) => DependencyInjection.Methods.AddKeyedTransient,
-            _ => throw new InvalidOperationException(UnsupportedLifetimeMessage)
-        };
-    }
-
-    private static string ToServiceLifetimeName(InstanceLifetime lifetime)
-    {
-        return lifetime switch
-        {
-            InstanceLifetime.Singleton => DependencyInjection.Lifetimes.Singleton,
-            InstanceLifetime.Scoped => DependencyInjection.Lifetimes.Scoped,
-            InstanceLifetime.Transient => DependencyInjection.Lifetimes.Transient,
-            _ => throw new InvalidOperationException(UnsupportedLifetimeMessage)
+            ImplementationNameSortKey = implTypeName
         };
     }
 }

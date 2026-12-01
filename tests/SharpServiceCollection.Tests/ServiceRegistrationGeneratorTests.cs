@@ -31,13 +31,13 @@ public sealed class ServiceRegistrationGeneratorTests
                     [ServiceRegistrationItem]
                     public sealed class ConfigureApiSecurity : IServiceRegistration
                     {
-                        public Task RegisterAsync(IServiceCollection services, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                        public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
                     }
 
                     [ServiceRegistrationItem(Priority = 1)]
                     public sealed class ConfigureOpenTelemetry : IServiceRegistration
                     {
-                        public Task RegisterAsync(IServiceCollection services, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                        public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
                     }
                     """);
 
@@ -45,15 +45,15 @@ public sealed class ServiceRegistrationGeneratorTests
             "ServiceRegistrationAggregator_Api_Host",
             aggregator,
             StringComparison.Ordinal);
-        Assert.Contains("RegisterAsync_0_0", aggregator, StringComparison.Ordinal);
-        Assert.Contains("RegisterAsync_1_1", aggregator, StringComparison.Ordinal);
+        Assert.Contains("RegisterAsync_0_000000", aggregator, StringComparison.Ordinal);
+        Assert.Contains("RegisterAsync_1_000001", aggregator, StringComparison.Ordinal);
 
         Assert.Contains(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_1_1(services, cancellationToken)",
+            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_1_000001(services)",
             root,
             StringComparison.Ordinal);
         Assert.Contains(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_0(services, cancellationToken)",
+            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_000000(services)",
             root,
             StringComparison.Ordinal);
         Assert.DoesNotContain(
@@ -66,10 +66,10 @@ public sealed class ServiceRegistrationGeneratorTests
             StringComparison.Ordinal);
 
         var priorityOne = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_1_1",
+            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_1_000001",
             StringComparison.Ordinal);
         var priorityZero = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_0",
+            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_000000",
             StringComparison.Ordinal);
         Assert.True(priorityOne >= 0 && priorityZero >= 0);
         Assert.True(priorityOne < priorityZero, "Higher Priority should run before lower Priority");
@@ -133,10 +133,10 @@ public sealed class ServiceRegistrationGeneratorTests
             "ServiceRegistrationAggregator_Common_Application.RegisterAsync_9000_0",
             StringComparison.Ordinal);
         var hostPriorityOne = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_1_1",
+            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_1_000001",
             StringComparison.Ordinal);
         var hostPriorityZero = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_0",
+            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_000000",
             StringComparison.Ordinal);
         var lowModule = root.IndexOf(
             "ServiceRegistrationAggregator_Common_Application.RegisterAsync_0_1",
@@ -174,14 +174,14 @@ public sealed class ServiceRegistrationGeneratorTests
                     }
                     """);
 
-        Assert.Contains("RegisterAsync_neg5_0", aggregator, StringComparison.Ordinal);
-        Assert.Contains("RegisterAsync_0_1", aggregator, StringComparison.Ordinal);
+        Assert.Contains("RegisterAsync_neg5_000000", aggregator, StringComparison.Ordinal);
+        Assert.Contains("RegisterAsync_0_000001", aggregator, StringComparison.Ordinal);
 
         var zero = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_1",
+            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_000001",
             StringComparison.Ordinal);
         var negative = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_neg5_0",
+            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_neg5_000000",
             StringComparison.Ordinal);
         Assert.True(zero >= 0 && negative >= 0);
         Assert.True(zero < negative, "Priority 0 should run before Priority -5");
@@ -239,7 +239,7 @@ public sealed class ServiceRegistrationGeneratorTests
                               [ServiceRegistrationItem]
                               public sealed class AppRegistration : IServiceRegistration
                               {
-                                  public Task RegisterAsync(IServiceCollection services, CancellationToken ct = default) => Task.CompletedTask;
+                                  public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
                               }
                               """;
 
@@ -275,7 +275,7 @@ public sealed class ServiceRegistrationGeneratorTests
                               [ServiceRegistrationItem]
                               public sealed class AppRegistration : IServiceRegistration
                               {
-                                  public Task RegisterAsync(IServiceCollection services, CancellationToken ct = default) => Task.CompletedTask;
+                                  public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
                               }
                               """;
 
@@ -309,7 +309,7 @@ public sealed class ServiceRegistrationGeneratorTests
                                  [ServiceRegistrationItem]
                                  public sealed class AppRegistration : IServiceRegistration
                                  {
-                                     public Task RegisterAsync(IServiceCollection services, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                                     public Task RegisterAsync(IServiceCollection services) => Task.CompletedTask;
                                  }
                                  """;
 

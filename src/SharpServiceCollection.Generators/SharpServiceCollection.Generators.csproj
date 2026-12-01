@@ -29,6 +29,10 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Include="..\SharpServiceCollection.Dependencies\Polyfills.cs" Link="Polyfills.cs" />
+    </ItemGroup>
+
+    <ItemGroup>
         <ProjectReference Include="..\SharpServiceCollection.Dependencies\SharpServiceCollection.Dependencies.csproj"/>
     </ItemGroup>
 

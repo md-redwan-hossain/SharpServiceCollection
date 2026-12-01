@@ -48,25 +48,4 @@ internal static class AssemblyNameSanitizer
 
         return sb.ToString();
     }
-
-    internal static string SanitizeIdentifier(string value)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return "_";
-        }
-
-        var sb = new StringBuilder(value.Length);
-        foreach (var ch in value)
-        {
-            sb.Append(char.IsLetterOrDigit(ch) || ch == '_' ? ch : '_');
-        }
-
-        if (char.IsDigit(sb[0]))
-        {
-            sb.Insert(0, '_');
-        }
-
-        return sb.ToString();
-    }
 }

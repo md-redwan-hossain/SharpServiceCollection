@@ -234,8 +234,12 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        var oldArgument = arguments.Value[argumentIndex];
+        var expectedParamName = argumentIndex == 0 ? "lifetime" : "resolveBy";
+        var oldArgument = arguments.Value.FirstOrDefault(arg =>
+            arg.NameColon?.Name.Identifier.ValueText == expectedParamName)
+            ?? arguments.Value[argumentIndex];
         var replacement = SyntaxFactory.AttributeArgument(SyntaxFactory.ParseExpression(replacementText))
+            .WithNameColon(oldArgument.NameColon)
             .WithTriviaFrom(oldArgument);
         var updatedRoot = root.ReplaceNode(attribute, attribute.ReplaceNode(oldArgument, replacement));
         if (updatedRoot is CompilationUnitSyntax compilationUnit &&
@@ -261,9 +265,15 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
             return document;
         }
 
+        var sealedToken = SyntaxFactory.Token(SyntaxKind.SealedKeyword);
+        var partialIndex = classDeclaration.Modifiers.IndexOf(SyntaxKind.PartialKeyword);
+        var updatedModifiers = partialIndex >= 0
+            ? classDeclaration.Modifiers.Insert(partialIndex, sealedToken)
+            : classDeclaration.Modifiers.Add(sealedToken);
+
         return document.WithSyntaxRoot(root.ReplaceNode(
             classDeclaration,
-            classDeclaration.AddModifiers(SyntaxFactory.Token(SyntaxKind.SealedKeyword))));
+            classDeclaration.WithModifiers(updatedModifiers)));
     }
 
     private static async Task<Document> AddServiceRegistrationInterfaceAsync(
@@ -280,8 +290,12 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
 
         var interfaceType = SyntaxFactory.IdentifierName(ServiceRegistrationInterfaceName);
         if (classDeclaration.BaseList?.Types.Any(type =>
-                type.Type.ToString() is ServiceRegistrationInterfaceName
-                    or ServiceRegistrationInterfaceQualifiedName) == true)
+            {
+                var text = type.Type.ToString();
+                return text is ServiceRegistrationInterfaceName
+                    or ServiceRegistrationInterfaceQualifiedName
+                    or $"{ServiceRegistrationNamespaceName}.{ServiceRegistrationInterfaceName}";
+            }) == true)
         {
             return document;
         }
@@ -369,11 +383,15 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
     {
         var name = attribute.Name.ToString();
         return name.EndsWith(InjectableDependencyName, StringComparison.Ordinal) ||
-               name.Contains(InjectableDependencyName + "<", StringComparison.Ordinal);
+               name.EndsWith(InjectableDependencyName + "Attribute", StringComparison.Ordinal) ||
+               name.Contains(InjectableDependencyName + "<", StringComparison.Ordinal) ||
+               name.Contains(InjectableDependencyName + "Attribute<", StringComparison.Ordinal);
     }
 
     private static bool IsServiceRegistrationAttribute(AttributeSyntax attribute)
     {
-        return attribute.Name.ToString().EndsWith(ServiceRegistrationItemName, StringComparison.Ordinal);
+        var name = attribute.Name.ToString();
+        return name.EndsWith(ServiceRegistrationItemName, StringComparison.Ordinal) ||
+               name.EndsWith(ServiceRegistrationItemName + "Attribute", StringComparison.Ordinal);
     }
 }

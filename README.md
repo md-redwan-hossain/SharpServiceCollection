@@ -2,8 +2,10 @@
 
 [![Build status](https://github.com/md-redwan-hossain/SharpServiceCollection/actions/workflows/dotnet.yaml/badge.svg?branch=main)](https://github.com/md-redwan-hossain/SharpServiceCollection/actions/workflows/dotnet.yaml)
 
-**SharpServiceCollection** is a lightweight C# package that provides a declarative, comipile-time and AOT-friendly way
+**SharpServiceCollection** is a lightweight C# package that provides a declarative, compile-time and AOT-friendly way
 to work with `IServiceCollection`.
+
+> Full documentation is available at [https://md-redwan-hossain.github.io/SharpServiceCollection/](https://md-redwan-hossain.github.io/SharpServiceCollection/).
 
 ## Table of contents
 
@@ -212,7 +214,7 @@ All registration attributes support these options:
 | Option       | Default | Purpose                                                                                       |
 |--------------|--------:|-----------------------------------------------------------------------------------------------|
 | `TryAdd`     |  `true` | Avoid replacing an existing registration when `true`; use the regular `Add*` API when `false` |
-| `Key`        |  `null` | Register a keyed service                                                                      |
+| `Key`        |    `""` | Register a keyed service                                                                      |
 | `Enumerable` | `false` | Add the implementation to an enumerable service collection                                    |
 | `Priority`  |     `0` | Control processing order when registrations compete (higher runs first)                       |
 
@@ -667,6 +669,9 @@ The source generator reports clear diagnostics when an attribute or registration
 | SSC004 | Error    | Invalid `ResolveBy` value                                                                                                |
 | SSC005 | Error    | A type marked with `[ServiceRegistrationItem]` must be `sealed`                                                          |
 | SSC006 | Error    | A type marked with `[ServiceRegistrationItem]` must implement `IServiceRegistration` or `IServiceRegistration<TContext>` |
+| SSC007 | Error    | A type marked with `[InjectableDependency]` must be concrete (non-abstract, non-static) and accessible (public/internal) |
+| SSC008 | Error    | A type marked with `[InjectableDependency<T>]` must implement or inherit `T`                                             |
+| SSC009 | Error    | A type marked with `[ServiceRegistrationItem]` must be non-generic, accessible, and have an accessible parameterless constructor |
 
 Fix the reported source code and rebuild. The generator will run again automatically.
 
