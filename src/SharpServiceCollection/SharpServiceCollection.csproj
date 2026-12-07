@@ -4,7 +4,7 @@
         <TargetFramework>netstandard2.0</TargetFramework>
         <LangVersion>latest</LangVersion>
         <Nullable>enable</Nullable>
-        <Version>1.3.0</Version>
+        <Version>1.4.0</Version>
         <Title>SharpServiceCollection</Title>
         <Authors>Md. Redwan Hossain</Authors>
         <Copyright>Copyright (c) Md. Redwan Hossain</Copyright>
@@ -16,9 +16,13 @@
         <PackageReadmeFile>README.md</PackageReadmeFile>
         <NoWarn>CS1591</NoWarn>
         <DocumentationFile Condition="'$(Configuration)'=='Release'">bin\$(Configuration)\$(TargetFramework)\SharpServiceCollection.xml</DocumentationFile>
-        <Description>SharpServiceCollection is a lightweight C# library that provides declarative workflow for IServiceCollection.</Description>
+        <Description>SharpServiceCollection is a lightweight C# library providing compile-time and reflection IServiceCollection registration plus post-build IServiceProvider operations.</Description>
         <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);CopyProjectReferencesToPackage</TargetsForTfmSpecificBuildOutput>
     </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" VersionOverride="8.0.0" />
+    </ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="..\SharpServiceCollection.Dependencies\SharpServiceCollection.Dependencies.csproj"
@@ -33,15 +37,15 @@
 
     <!-- Bundle the supporting assemblies into this single consumer package. -->
     <ItemGroup>
-        <None Include="..\SharpServiceCollection.Generators\bin\$(Configuration)\$(TargetFramework)\SharpServiceCollection.Generators.dll"
+        <None Include="..\SharpServiceCollection.Generators\bin\$(Configuration)\netstandard2.0\SharpServiceCollection.Generators.dll"
               Pack="true"
               PackagePath="analyzers\dotnet\cs"
               Visible="false"/>
-        <None Include="..\SharpServiceCollection.CodeFixes\bin\$(Configuration)\$(TargetFramework)\SharpServiceCollection.CodeFixes.dll"
+        <None Include="..\SharpServiceCollection.CodeFixes\bin\$(Configuration)\netstandard2.0\SharpServiceCollection.CodeFixes.dll"
               Pack="true"
               PackagePath="analyzers\dotnet\cs"
               Visible="false"/>
-        <None Include="..\SharpServiceCollection.Dependencies\bin\$(Configuration)\$(TargetFramework)\SharpServiceCollection.Dependencies.dll"
+        <None Include="..\SharpServiceCollection.Dependencies\bin\$(Configuration)\netstandard2.0\SharpServiceCollection.Dependencies.dll"
               Pack="true"
               PackagePath="analyzers\dotnet\cs"
               Visible="false"/>

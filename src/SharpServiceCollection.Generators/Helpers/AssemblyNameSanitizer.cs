@@ -36,6 +36,11 @@ internal static class AssemblyNameSanitizer
             }
         }
 
+        while (sb.Length > 0 && sb[sb.Length - 1] == '_')
+        {
+            sb.Length--;
+        }
+
         if (sb.Length == 0)
         {
             return FallbackAssemblyName;
@@ -47,5 +52,32 @@ internal static class AssemblyNameSanitizer
         }
 
         return sb.ToString();
+    }
+
+    internal static string SanitizeUnique(string? assemblyName)
+    {
+        var sanitized = Sanitize(assemblyName);
+        var raw = assemblyName?.Trim() ?? string.Empty;
+        if (string.Equals(sanitized, raw, StringComparison.Ordinal))
+        {
+            return sanitized;
+        }
+
+        return $"{sanitized}_{ComputeFnv1a32Hex(raw)}";
+    }
+
+    private static string ComputeFnv1a32Hex(string value)
+    {
+        unchecked
+        {
+            uint hash = 2166136261;
+            for (var i = 0; i < value.Length; i++)
+            {
+                hash ^= value[i];
+                hash *= 16777619;
+            }
+
+            return hash.ToString("x8");
+        }
     }
 }

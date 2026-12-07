@@ -11,4 +11,8 @@ internal static class DiagnosticIds
     internal const string ImplementationMustBeConcreteAndAccessible = "SSC007";
     internal const string ServiceTypeNotAssignable = "SSC008";
     internal const string ServiceRegistrationMustBeInstantiable = "SSC009";
+    internal const string ServiceProviderOperationMustBeSealed = "SSC010";
+    internal const string ServiceProviderOperationMustImplementInterface = "SSC011";
+    internal const string ServiceProviderOperationMustBeInstantiable = "SSC012";
+    internal const string ServiceProviderOperationContextCannotBeCancellationToken = "SSC013";
 }

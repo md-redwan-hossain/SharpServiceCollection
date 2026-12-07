@@ -16,18 +16,24 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
 {
     private const string InjectableDependencyName = "InjectableDependency";
     private const string ServiceRegistrationItemName = "ServiceRegistrationItem";
+    private const string ServiceProviderOperationItemName = "ServiceProviderOperationItem";
     private const string TryAddPropertyName = "TryAdd";
     private const string InstanceLifetimeTypeName = "InstanceLifetime";
     private const string ResolveByTypeName = "ResolveBy";
     private const string EnumsNamespaceName = "SharpServiceCollection.Enums";
     private const string ServiceRegistrationNamespaceName = "SharpServiceCollection.Interfaces";
     private const string ServiceRegistrationInterfaceName = "IServiceRegistration";
+    private const string ServiceProviderOperationInterfaceName = "IServiceProviderOperation";
 
     private const string ServiceRegistrationInterfaceQualifiedName =
         "global::SharpServiceCollection.Interfaces.IServiceRegistration";
+    private const string ServiceProviderOperationInterfaceQualifiedName =
+        "global::SharpServiceCollection.Interfaces.IServiceProviderOperation";
 
     private const string AddServiceRegistrationInterfaceTitle = "Implement IServiceRegistration interface";
     private const string AddServiceRegistrationInterfaceEquivalenceKey = "AddServiceRegistrationInterface";
+    private const string AddServiceProviderOperationInterfaceTitle = "Implement IServiceProviderOperation interface";
+    private const string AddServiceProviderOperationInterfaceEquivalenceKey = "AddServiceProviderOperationInterface";
     private const string SetTryAddTitle = "Set TryAdd to true";
     private const string SetTryAddEquivalenceKey = "SetTryAddTrue";
     private const string RemoveTryAddTitle = "Remove TryAdd";
@@ -36,8 +42,12 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
     private const string ResolveBySelfEquivalenceKey = "ResolveBySelf";
     private const string MakeSealedTitle = "Make the registration class sealed";
     private const string MakeSealedEquivalenceKey = "MakeServiceRegistrationSealed";
+    private const string MakeOperationSealedTitle = "Make the operation class sealed";
+    private const string MakeOperationSealedEquivalenceKey = "MakeServiceProviderOperationSealed";
     private const string RemoveAttributeTitle = "Remove ServiceRegistrationItem attribute";
     private const string RemoveAttributeEquivalenceKey = "RemoveServiceRegistrationItem";
+    private const string RemoveOperationAttributeTitle = "Remove ServiceProviderOperationItem attribute";
+    private const string RemoveOperationAttributeEquivalenceKey = "RemoveServiceProviderOperationItem";
     private const string UseTitlePrefix = "Use ";
     private const string UseEquivalenceKeyPrefix = "Use";
 
@@ -47,7 +57,9 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
         DiagnosticIds.InvalidLifetime,
         DiagnosticIds.InvalidResolveBy,
         DiagnosticIds.ServiceRegistrationMustBeSealed,
-        DiagnosticIds.ServiceRegistrationMustImplementInterface);
+        DiagnosticIds.ServiceRegistrationMustImplementInterface,
+        DiagnosticIds.ServiceProviderOperationMustBeSealed,
+        DiagnosticIds.ServiceProviderOperationMustImplementInterface);
 
     public override FixAllProvider GetFixAllProvider() => WellKnownFixAllProviders.BatchFixer;
 
@@ -121,20 +133,56 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
                     context.RegisterCodeFix(
                         CodeAction.Create(
                             AddServiceRegistrationInterfaceTitle,
-                            cancellationToken => AddServiceRegistrationInterfaceAsync(
+                            cancellationToken => AddInterfaceAsync(
                                 context.Document,
                                 diagnostic,
+                                ServiceRegistrationInterfaceName,
+                                ServiceRegistrationInterfaceQualifiedName,
                                 cancellationToken),
                             AddServiceRegistrationInterfaceEquivalenceKey),
                         diagnostic);
                     context.RegisterCodeFix(
                         CodeAction.Create(
                             RemoveAttributeTitle,
-                            cancellationToken => RemoveServiceRegistrationAttributeAsync(
+                            cancellationToken => RemoveAttributeAsync(
                                 context.Document,
                                 diagnostic,
+                                ServiceRegistrationItemName,
                                 cancellationToken),
                             RemoveAttributeEquivalenceKey),
+                        diagnostic);
+                    break;
+
+                case DiagnosticIds.ServiceProviderOperationMustBeSealed:
+                    context.RegisterCodeFix(
+                        CodeAction.Create(
+                            MakeOperationSealedTitle,
+                            cancellationToken => MakeSealedAsync(context.Document, diagnostic, cancellationToken),
+                            MakeOperationSealedEquivalenceKey),
+                        diagnostic);
+                    break;
+
+                case DiagnosticIds.ServiceProviderOperationMustImplementInterface:
+                    context.RegisterCodeFix(
+                        CodeAction.Create(
+                            AddServiceProviderOperationInterfaceTitle,
+                            cancellationToken => AddInterfaceAsync(
+                                context.Document,
+                                diagnostic,
+                                ServiceProviderOperationInterfaceName,
+                                ServiceProviderOperationInterfaceQualifiedName,
+                                cancellationToken),
+                            AddServiceProviderOperationInterfaceEquivalenceKey),
+                        diagnostic);
+                    context.RegisterCodeFix(
+                        CodeAction.Create(
+                            RemoveOperationAttributeTitle,
+                            cancellationToken => RemoveAttributeAsync(
+                                context.Document,
+                                diagnostic,
+                                ServiceProviderOperationItemName,
+                                cancellationToken),
+                            RemoveOperationAttributeEquivalenceKey),
                         diagnostic);
                     break;
             }
@@ -229,25 +277,36 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
         var attribute = FindInjectableAttribute(root, diagnostic);
         var arguments = attribute?.ArgumentList?.Arguments;
-        if (root is null || attribute is null || arguments is null || arguments.Value.Count <= argumentIndex)
+        if (root is null || attribute is null || arguments is null)
         {
             return document;
         }
 
         var expectedParamName = argumentIndex == 0 ? "lifetime" : "resolveBy";
         var oldArgument = arguments.Value.FirstOrDefault(arg =>
-            arg.NameColon?.Name.Identifier.ValueText == expectedParamName)
-            ?? arguments.Value[argumentIndex];
+            arg.NameColon?.Name.Identifier.ValueText == expectedParamName);
+
+        if (oldArgument is null)
+        {
+            if (arguments.Value.Count <= argumentIndex)
+            {
+                return document;
+            }
+
+            var positional = arguments.Value[argumentIndex];
+            if (positional.NameEquals is not null || positional.NameColon is not null)
+            {
+                return document;
+            }
+
+            oldArgument = positional;
+        }
+
         var replacement = SyntaxFactory.AttributeArgument(SyntaxFactory.ParseExpression(replacementText))
             .WithNameColon(oldArgument.NameColon)
             .WithTriviaFrom(oldArgument);
         var updatedRoot = root.ReplaceNode(attribute, attribute.ReplaceNode(oldArgument, replacement));
-        if (updatedRoot is CompilationUnitSyntax compilationUnit &&
-            compilationUnit.Usings.All(usingDirective => usingDirective.Name?.ToString() != EnumsNamespaceName))
-        {
-            updatedRoot = compilationUnit.AddUsings(
-                SyntaxFactory.UsingDirective(SyntaxFactory.ParseName(EnumsNamespaceName)));
-        }
+        updatedRoot = EnsureUsing(updatedRoot, EnumsNamespaceName);
 
         return document.WithSyntaxRoot(updatedRoot);
     }
@@ -276,9 +335,11 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
             classDeclaration.WithModifiers(updatedModifiers)));
     }
 
-    private static async Task<Document> AddServiceRegistrationInterfaceAsync(
+    private static async Task<Document> AddInterfaceAsync(
         Document document,
         Diagnostic diagnostic,
+        string interfaceName,
+        string qualifiedInterfaceName,
         CancellationToken cancellationToken)
     {
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
@@ -288,13 +349,13 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
             return document;
         }
 
-        var interfaceType = SyntaxFactory.IdentifierName(ServiceRegistrationInterfaceName);
+        var interfaceType = SyntaxFactory.IdentifierName(interfaceName);
         if (classDeclaration.BaseList?.Types.Any(type =>
             {
                 var text = type.Type.ToString();
-                return text is ServiceRegistrationInterfaceName
-                    or ServiceRegistrationInterfaceQualifiedName
-                    or $"{ServiceRegistrationNamespaceName}.{ServiceRegistrationInterfaceName}";
+                return text == interfaceName
+                    || text == qualifiedInterfaceName
+                    || text == $"{ServiceRegistrationNamespaceName}.{interfaceName}";
             }) == true)
         {
             return document;
@@ -306,20 +367,40 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
                 SyntaxFactory.SingletonSeparatedList<BaseTypeSyntax>(interfaceBaseType)))
             : classDeclaration.WithBaseList(classDeclaration.BaseList.AddTypes(interfaceBaseType));
 
-        var updatedRoot = root.ReplaceNode(classDeclaration, updated);
-        if (updatedRoot is CompilationUnitSyntax compilationUnit && compilationUnit.Usings.All(usingDirective =>
-                usingDirective.Name?.ToString() != ServiceRegistrationNamespaceName))
+        if (!updated.SemicolonToken.IsKind(SyntaxKind.None))
         {
-            updatedRoot = compilationUnit.AddUsings(
-                SyntaxFactory.UsingDirective(SyntaxFactory.ParseName(ServiceRegistrationNamespaceName)));
+            updated = updated
+                .WithSemicolonToken(default)
+                .WithOpenBraceToken(SyntaxFactory.Token(SyntaxKind.OpenBraceToken))
+                .WithCloseBraceToken(SyntaxFactory.Token(SyntaxKind.CloseBraceToken));
         }
+
+        var methodStub = interfaceName == ServiceProviderOperationInterfaceName
+            ? SyntaxFactory.ParseMemberDeclaration(
+                "public global::System.Threading.Tasks.Task ExecuteAsync(global::System.IServiceProvider serviceProvider, global::System.Threading.CancellationToken cancellationToken = default) => throw new global::System.NotImplementedException();")
+            : SyntaxFactory.ParseMemberDeclaration(
+                "public global::System.Threading.Tasks.Task RegisterAsync(global::Microsoft.Extensions.DependencyInjection.IServiceCollection services) => throw new global::System.NotImplementedException();");
+
+        var expectedMethodName = interfaceName == ServiceProviderOperationInterfaceName
+            ? "ExecuteAsync"
+            : "RegisterAsync";
+
+        if (methodStub is not null &&
+            !updated.Members.OfType<MethodDeclarationSyntax>().Any(m => m.Identifier.ValueText == expectedMethodName))
+        {
+            updated = updated.AddMembers(methodStub);
+        }
+
+        var updatedRoot = root.ReplaceNode(classDeclaration, updated);
+        updatedRoot = EnsureUsing(updatedRoot, ServiceRegistrationNamespaceName);
 
         return document.WithSyntaxRoot(updatedRoot);
     }
 
-    private static async Task<Document> RemoveServiceRegistrationAttributeAsync(
+    private static async Task<Document> RemoveAttributeAsync(
         Document document,
         Diagnostic diagnostic,
+        string attributeShortName,
         CancellationToken cancellationToken)
     {
         var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
@@ -331,7 +412,7 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
 
         foreach (var attributeList in classDeclaration.AttributeLists)
         {
-            var attribute = attributeList.Attributes.FirstOrDefault(IsServiceRegistrationAttribute);
+            var attribute = attributeList.Attributes.FirstOrDefault(attr => IsMatchingAttribute(attr, attributeShortName));
             if (attribute is null)
             {
                 continue;
@@ -340,7 +421,9 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
             var remaining = attributeList.Attributes.Remove(attribute);
             if (remaining.Count == 0)
             {
-                var updatedClass = classDeclaration.RemoveNode(attributeList, SyntaxRemoveOptions.KeepNoTrivia);
+                var updatedClass = classDeclaration.RemoveNode(
+                    attributeList,
+                    SyntaxRemoveOptions.KeepLeadingTrivia | SyntaxRemoveOptions.KeepDirectives);
                 return updatedClass is null
                     ? document
                     : document.WithSyntaxRoot(root.ReplaceNode(classDeclaration, updatedClass));
@@ -352,6 +435,21 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
         }
 
         return document;
+    }
+
+    private static SyntaxNode EnsureUsing(SyntaxNode root, string namespaceName)
+    {
+        if (root is CompilationUnitSyntax compilationUnit &&
+            compilationUnit.Usings.All(u =>
+                u.Alias is not null ||
+                !u.StaticKeyword.IsKind(SyntaxKind.None) ||
+                u.Name?.ToString() != namespaceName))
+        {
+            return compilationUnit.AddUsings(
+                SyntaxFactory.UsingDirective(SyntaxFactory.ParseName(namespaceName)));
+        }
+
+        return root;
     }
 
     private static AttributeSyntax? FindInjectableAttribute(SyntaxNode? root, Diagnostic diagnostic)
@@ -379,19 +477,23 @@ public sealed class SharpServiceCollectionCodeFixProvider : CodeFixProvider
             .FirstOrDefault();
     }
 
-    private static bool IsInjectableDependencyAttribute(AttributeSyntax attribute)
+    private static bool IsInjectableDependencyAttribute(AttributeSyntax attribute) =>
+        IsMatchingAttribute(attribute, InjectableDependencyName);
+
+    private static bool IsMatchingAttribute(AttributeSyntax attribute, string attributeShortName)
     {
-        var name = attribute.Name.ToString();
-        return name.EndsWith(InjectableDependencyName, StringComparison.Ordinal) ||
-               name.EndsWith(InjectableDependencyName + "Attribute", StringComparison.Ordinal) ||
-               name.Contains(InjectableDependencyName + "<", StringComparison.Ordinal) ||
-               name.Contains(InjectableDependencyName + "Attribute<", StringComparison.Ordinal);
+        var simpleName = GetAttributeSimpleName(attribute.Name);
+        return string.Equals(simpleName, attributeShortName, StringComparison.Ordinal) ||
+               string.Equals(simpleName, attributeShortName + "Attribute", StringComparison.Ordinal);
     }
 
-    private static bool IsServiceRegistrationAttribute(AttributeSyntax attribute)
-    {
-        var name = attribute.Name.ToString();
-        return name.EndsWith(ServiceRegistrationItemName, StringComparison.Ordinal) ||
-               name.EndsWith(ServiceRegistrationItemName + "Attribute", StringComparison.Ordinal);
-    }
+    private static string? GetAttributeSimpleName(NameSyntax name) =>
+        name switch
+        {
+            IdentifierNameSyntax id => id.Identifier.ValueText,
+            GenericNameSyntax generic => generic.Identifier.ValueText,
+            QualifiedNameSyntax qualified => GetAttributeSimpleName(qualified.Right),
+            AliasQualifiedNameSyntax aliasQualified => GetAttributeSimpleName(aliasQualified.Name),
+            _ => null
+        };
 }

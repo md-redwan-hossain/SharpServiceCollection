@@ -6,6 +6,7 @@ using Microsoft.CodeAnalysis.Text;
 using SharpServiceCollection.Attributes;
 using SharpServiceCollection.Constants;
 using SharpServiceCollection.Enums;
+using SharpServiceCollection.Helpers;
 using SharpServiceCollection.InternalTypes;
 
 namespace SharpServiceCollection.Generators;
@@ -23,19 +24,6 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         "SharpServiceCollection.Attributes.InjectableDependencyAttribute";
     private const string GenericAttributeMetadataName =
         "SharpServiceCollection.Attributes.InjectableDependencyAttribute`1";
-
-    private static readonly HashSet<string> IgnoredFrameworkInterfaces = new(StringComparer.Ordinal)
-    {
-        "System.IDisposable",
-        "System.IAsyncDisposable",
-        "System.ICloneable",
-        "System.IComparable",
-        "System.IComparable`1",
-        "System.IEquatable`1",
-        "System.Collections.IStructuralComparable",
-        "System.Collections.IStructuralEquatable",
-        "System.Runtime.Serialization.ISerializable"
-    };
 
     private static class TrackingNames
     {
@@ -131,38 +119,68 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         var nonGenericStream = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 NonGenericAttributeMetadataName,
-                predicate: static (node, _) => node is ClassDeclarationSyntax,
-                transform: static (ctx, ct) => AnalyzeClass(ctx, ct))
+                predicate: static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
+                transform: static (ctx, cancellationToken) => AnalyzeClass(ctx, cancellationToken))
             .WithTrackingName(TrackingNames.NonGeneric);
 
         var genericStream = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 GenericAttributeMetadataName,
-                predicate: static (node, _) => node is ClassDeclarationSyntax,
-                transform: static (ctx, ct) => AnalyzeClass(ctx, ct))
+                predicate: static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
+                transform: static (ctx, cancellationToken) => AnalyzeClass(ctx, cancellationToken))
             .WithTrackingName(TrackingNames.Generic);
 
         var compilationMeta = context.CompilationProvider
             .Select(static (compilation, _) => ExtractCompilationMeta(compilation));
 
-        var combined = nonGenericStream
+        var effectiveDisabled = isDisabled
+            .Combine(compilationMeta.Select(static (meta, _) => meta.HasDisableDiscoveryAttribute))
+            .Select(static (pair, _) => pair.Left || pair.Right);
+
+        var allDiagnostics = nonGenericStream
+            .Select(static (r, _) => r.Diagnostics)
+            .Where(static d => !d.IsEmpty)
             .Collect()
-            .Select(static (items, _) => new EquatableArray<TypeRegistrationResult>(items))
+            .Select(static (items, _) => new EquatableArray<EquatableArray<PendingDiagnostic>>(items))
+            .Combine(genericStream
+                .Select(static (r, _) => r.Diagnostics)
+                .Where(static d => !d.IsEmpty)
+                .Collect()
+                .Select(static (items, _) => new EquatableArray<EquatableArray<PendingDiagnostic>>(items)))
+            .Combine(effectiveDisabled);
+
+        context.RegisterSourceOutput(allDiagnostics,
+            static (spc, source) =>
+            {
+                if (source.Right)
+                {
+                    return;
+                }
+
+                ReportDeduplicatedDiagnostics(spc, source.Left.Left, source.Left.Right);
+            });
+
+        var combined = nonGenericStream
+            .Select(static (r, _) => r.Descriptors)
+            .Where(static d => !d.IsEmpty)
+            .Collect()
+            .Select(static (items, _) => new EquatableArray<EquatableArray<ServiceRegistrationDescriptor>>(items))
             .WithTrackingName(TrackingNames.CollectNonGeneric)
             .Combine(genericStream
+                .Select(static (r, _) => r.Descriptors)
+                .Where(static d => !d.IsEmpty)
                 .Collect()
-                .Select(static (items, _) => new EquatableArray<TypeRegistrationResult>(items))
+                .Select(static (items, _) => new EquatableArray<EquatableArray<ServiceRegistrationDescriptor>>(items))
                 .WithTrackingName(TrackingNames.CollectGeneric))
             .WithTrackingName(TrackingNames.CombineStreams)
-            .Combine(compilationMeta)
+            .Combine(compilationMeta.Select(static (meta, _) => meta.AssemblyName))
             .WithTrackingName(TrackingNames.CombineAssembly)
-            .Combine(isDisabled);
+            .Combine(effectiveDisabled);
 
         context.RegisterSourceOutput(combined,
             static (spc, source) =>
             {
-                var meta = source.Left.Right;
-                if (source.Right || meta.HasDisableDiscoveryAttribute)
+                if (source.Right)
                 {
                     return;
                 }
@@ -171,7 +189,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                     spc,
                     source.Left.Left.Left,
                     source.Left.Left.Right,
-                    meta.AssemblyName);
+                    source.Left.Right);
             });
     }
 
@@ -181,8 +199,8 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         foreach (var attribute in compilation.Assembly.GetAttributes())
         {
             var attributeClass = attribute.AttributeClass;
-            if (attributeClass is { Name: DisableDiscoveryAttributeName } &&
-                attributeClass.ContainingNamespace.ToDisplayString() == AttributeMetadata.Namespace)
+            if (attributeClass is not null &&
+                AggregatorGeneratorHelpers.IsLibraryAttribute(attributeClass, DisableDiscoveryAttributeName))
             {
                 hasDisableDiscoveryAttribute = true;
                 break;
@@ -208,7 +226,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol)
+        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || symbol.TypeKind != TypeKind.Class)
         {
             return new TypeRegistrationResult
             {
@@ -217,7 +235,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
             };
         }
 
-        if (symbol.IsAbstract || symbol.IsStatic || !IsAccessibleFromGeneratedCode(symbol))
+        if (symbol.IsAbstract || symbol.IsStatic || !IsAccessibleImplementationFromGeneratedCode(symbol))
         {
             var location = SourceLocationInfo.From(
                 symbol.Locations.Length == 0 ? null : symbol.Locations[0]);
@@ -249,7 +267,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         };
     }
 
-    private static bool IsAccessibleFromGeneratedCode(INamedTypeSymbol symbol)
+    private static bool IsAccessibleImplementationFromGeneratedCode(INamedTypeSymbol symbol)
     {
         if (symbol.IsFileLocal)
         {
@@ -258,7 +276,13 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
         for (INamedTypeSymbol? current = symbol; current is not null; current = current.ContainingType)
         {
-            if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
+            if (current.IsFileLocal ||
+                current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
+            {
+                return false;
+            }
+
+            if (!SymbolEqualityComparer.Default.Equals(current, symbol) && current.TypeParameters.Length > 0)
             {
                 return false;
             }
@@ -267,10 +291,37 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         return true;
     }
 
+    private static void ReportDeduplicatedDiagnostics(
+        SourceProductionContext context,
+        EquatableArray<EquatableArray<PendingDiagnostic>> nonGenericDiagnostics,
+        EquatableArray<EquatableArray<PendingDiagnostic>> genericDiagnostics)
+    {
+        var seen = new HashSet<PendingDiagnostic>();
+        ReportDiagnosticGroups(context, nonGenericDiagnostics, seen);
+        ReportDiagnosticGroups(context, genericDiagnostics, seen);
+    }
+
+    private static void ReportDiagnosticGroups(
+        SourceProductionContext context,
+        EquatableArray<EquatableArray<PendingDiagnostic>> groups,
+        HashSet<PendingDiagnostic> seen)
+    {
+        foreach (var group in groups)
+        {
+            foreach (var diag in group)
+            {
+                if (seen.Add(diag))
+                {
+                    ReportPendingDiagnostic(context, diag);
+                }
+            }
+        }
+    }
+
     private static void EmitGeneratedCode(
         SourceProductionContext context,
-        EquatableArray<TypeRegistrationResult> nonGenericResults,
-        EquatableArray<TypeRegistrationResult> genericResults,
+        EquatableArray<EquatableArray<ServiceRegistrationDescriptor>> nonGenericGroups,
+        EquatableArray<EquatableArray<ServiceRegistrationDescriptor>> genericGroups,
         string? assemblyName)
     {
         if (string.Equals(assemblyName, RuntimeAssemblyName, StringComparison.Ordinal))
@@ -279,15 +330,36 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         }
 
         var rawDescriptors = new List<ServiceRegistrationDescriptor>();
-        CollectRawDescriptors(nonGenericResults, rawDescriptors, context);
-        CollectRawDescriptors(genericResults, rawDescriptors, context);
+        foreach (var group in nonGenericGroups)
+        {
+            foreach (var descriptor in group)
+            {
+                rawDescriptors.Add(descriptor);
+            }
+        }
+
+        foreach (var group in genericGroups)
+        {
+            foreach (var descriptor in group)
+            {
+                rawDescriptors.Add(descriptor);
+            }
+        }
 
         rawDescriptors.Sort(static (a, b) =>
         {
             var cmp = b.Priority.CompareTo(a.Priority);
-            return cmp != 0
-                ? cmp
-                : StringComparer.Ordinal.Compare(a.ImplementationNameSortKey, b.ImplementationNameSortKey);
+            if (cmp != 0) return cmp;
+            cmp = StringComparer.Ordinal.Compare(a.ImplementationNameSortKey, b.ImplementationNameSortKey);
+            if (cmp != 0) return cmp;
+            cmp = StringComparer.Ordinal.Compare(a.ServiceTypeName, b.ServiceTypeName);
+            if (cmp != 0) return cmp;
+            cmp = StringComparer.Ordinal.Compare(a.Key, b.Key);
+            if (cmp != 0) return cmp;
+            cmp = a.Lifetime.CompareTo(b.Lifetime);
+            if (cmp != 0) return cmp;
+            cmp = a.TryAdd.CompareTo(b.TryAdd);
+            return cmp != 0 ? cmp : a.Enumerable.CompareTo(b.Enumerable);
         });
 
         var deduped = new List<ServiceRegistrationDescriptor>(rawDescriptors.Count);
@@ -306,25 +378,6 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
 
         var generatedSource = InjectableDependencyEmitter.BuildSource(deduped, assemblyName);
         context.AddSource(GeneratedFileName, SourceText.From(generatedSource, Encoding.UTF8));
-    }
-
-    private static void CollectRawDescriptors(
-        EquatableArray<TypeRegistrationResult> results,
-        List<ServiceRegistrationDescriptor> descriptors,
-        SourceProductionContext context)
-    {
-        foreach (var result in results)
-        {
-            foreach (var diagnostic in result.Diagnostics)
-            {
-                ReportPendingDiagnostic(context, diagnostic);
-            }
-
-            foreach (var descriptor in result.Descriptors)
-            {
-                descriptors.Add(descriptor);
-            }
-        }
     }
 
     private static void ReportPendingDiagnostic(
@@ -586,9 +639,28 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                 continue;
             }
 
+            var isOpenGeneric = registration.ImplementationType.IsGenericType &&
+                                registration.ImplementationType.TypeParameters.Length > 0;
+
             if (registration.ExplicitServiceType is not null)
             {
-                if (!IsAssignableTo(registration.ImplementationType, registration.ExplicitServiceType))
+                if (AggregatorGeneratorHelpers.ContainsErrorType(registration.ExplicitServiceType))
+                {
+                    continue;
+                }
+
+                if (!AggregatorGeneratorHelpers.IsAccessibleFromGeneratedCode(registration.ExplicitServiceType))
+                {
+                    diagnostics.Add(new PendingDiagnostic
+                    {
+                        DiagnosticId = DiagnosticIds.ImplementationMustBeConcreteAndAccessible,
+                        Location = SourceLocationInfo.From(registration.Location),
+                        Arg0 = registration.ExplicitServiceType.ToDisplayString()
+                    });
+                    continue;
+                }
+
+                if (isOpenGeneric || !IsAssignableTo(registration.ImplementationType, registration.ExplicitServiceType))
                 {
                     diagnostics.Add(new PendingDiagnostic
                     {
@@ -604,9 +676,6 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var isOpenGeneric = registration.ImplementationType.IsGenericType &&
-                                registration.ImplementationType.TypeParameters.Length > 0;
-
             switch (registration.ResolveBy)
             {
                 case ResolveBy.Self:
@@ -621,7 +690,10 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                     var interfaceName = $"{InterfaceNamePrefix}{registration.ImplementationType.Name}";
                     var matched = registration.ImplementationType.AllInterfaces
                         .FirstOrDefault(i => i.Name == interfaceName &&
-                            (!isOpenGeneric || i.TypeParameters.Length == registration.ImplementationType.TypeParameters.Length));
+                            AggregatorGeneratorHelpers.IsAccessibleFromGeneratedCode(i) &&
+                            (isOpenGeneric
+                                ? IsMatchingOpenGenericInterface(i, registration.ImplementationType)
+                                : i.Arity == 0));
                     if (matched is null)
                     {
                         diagnostics.Add(new PendingDiagnostic
@@ -641,13 +713,14 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                 case ResolveBy.ImplementedInterface:
                     foreach (var interfaceType in registration.ImplementationType.AllInterfaces)
                     {
-                        if (IsIgnoredFrameworkInterface(interfaceType))
+                        if (IsIgnoredFrameworkInterface(interfaceType) ||
+                            !AggregatorGeneratorHelpers.IsAccessibleFromGeneratedCode(interfaceType))
                         {
                             continue;
                         }
 
                         if (isOpenGeneric &&
-                            interfaceType.TypeParameters.Length != registration.ImplementationType.TypeParameters.Length)
+                            !IsMatchingOpenGenericInterface(interfaceType, registration.ImplementationType))
                         {
                             continue;
                         }
@@ -656,19 +729,33 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
                     }
 
                     break;
-
-                default:
-                    diagnostics.Add(new PendingDiagnostic
-                    {
-                        DiagnosticId = DiagnosticIds.InvalidResolveBy,
-                        Location = SourceLocationInfo.From(registration.Location),
-                        Arg0 = registration.ImplementationType.ToDisplayString()
-                    });
-                    break;
             }
         }
 
         return output;
+    }
+
+    private static bool IsMatchingOpenGenericInterface(
+        INamedTypeSymbol interfaceType,
+        INamedTypeSymbol implementationType)
+    {
+        if (!interfaceType.IsGenericType ||
+            interfaceType.TypeArguments.Length != implementationType.TypeParameters.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < implementationType.TypeParameters.Length; i++)
+        {
+            if (!SymbolEqualityComparer.Default.Equals(
+                    interfaceType.TypeArguments[i],
+                    implementationType.TypeParameters[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsAssignableTo(INamedTypeSymbol implType, INamedTypeSymbol serviceType)
@@ -703,7 +790,7 @@ public sealed class InjectableDependencyGenerator : IIncrementalGenerator
         var metadataName = original.ContainingNamespace.IsGlobalNamespace
             ? original.MetadataName
             : $"{original.ContainingNamespace.ToDisplayString()}.{original.MetadataName}";
-        return IgnoredFrameworkInterfaces.Contains(metadataName);
+        return FrameworkInterfaces.Ignored.Contains(metadataName);
     }
 
     private static string FormatTypeForTypeOf(INamedTypeSymbol type, bool asOpenGeneric)

@@ -9,10 +9,6 @@
         </DefaultItemExcludes>
     </PropertyGroup>
 
-    <ItemGroup>
-        <CompilerVisibleProperty Include="ServiceRegistrationRoot" />
-        <CompilerVisibleProperty Include="DisableInjectableDependencyDiscovery" />
-        <CompilerVisibleProperty Include="DisableServiceRegistrationItemDiscovery" />
-    </ItemGroup>
+    <Import Project="$(MSBuildThisFileDirectory)src\SharpServiceCollection\buildTransitive\SharpServiceCollection.props" />
 
 </Project>

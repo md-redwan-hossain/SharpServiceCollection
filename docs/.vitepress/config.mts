@@ -3,7 +3,7 @@ import { defineConfig } from 'vitepress';
 export default defineConfig({
   title: 'SharpServiceCollection',
   description:
-    'Compile-time, AOT-friendly attributed dependency injection and modular service registration orchestration for .NET IServiceCollection.',
+    'Compile-time, AOT-friendly attributed dependency injection, modular IServiceCollection registration, and post-build IServiceProvider operations for .NET.',
   base: '/SharpServiceCollection/',
   cleanUrls: true,
   lastUpdated: true,
@@ -34,14 +34,16 @@ export default defineConfig({
       {
         text: 'Modular Registration',
         items: [
-          { text: 'Multi-Project Orchestration', link: '/service-registration/modular-orchestration' }
+          { text: 'Multi-Project Orchestration', link: '/service-registration/modular-orchestration' },
+          { text: 'Post-Build Operations', link: '/service-registration/post-build-operations' }
         ]
       },
       {
         text: 'Reference',
         items: [
+          { text: 'Architecture & Performance', link: '/reference/architecture-and-performance' },
           { text: 'Configuration & Opt-Out', link: '/reference/configuration-and-opt-out' },
-          { text: 'Diagnostics (SSC001-SSC009)', link: '/reference/diagnostics' }
+          { text: 'Diagnostics (SSC001-SSC013)', link: '/reference/diagnostics' }
         ]
       }
     ],

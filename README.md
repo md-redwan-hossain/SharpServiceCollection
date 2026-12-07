@@ -27,6 +27,7 @@ to work with `IServiceCollection`.
     - [Enable the host project](#enable-the-host-project)
     - [Use a registration context](#use-a-registration-context)
 - [Opt out of source generation](#opt-out-of-source-generation)
+- [Execute Post-Build Operations with IServiceProvider](#execute-post-build-operations-with-iserviceprovider)
 - [Diagnostics](#diagnostics)
 ## Installation
 
@@ -599,8 +600,8 @@ await builder.Services.AddServiceRegistrationItemsAsync(context);
 
 ## Opt out of source generation
 
-The package contains two independent source generators. You can disable either one, or both, in a consuming project's
-`.csproj` file.
+The package contains three independent source generators. You can disable any combination of them in a consuming project's
+`.csproj` file or `AssemblyInfo.cs`.
 
 ### Disable attributed DI generation
 
@@ -647,14 +648,71 @@ using SharpServiceCollection.Attributes;
 This disables generated service-registration aggregators and root methods such as
 `AddServiceRegistrationItemsAsync(...)`.
 
-To disable both generators:
+### Disable post-build operation generation
+
+Set `DisableServiceProviderOperationItemDiscovery` to `true` in `.csproj`, or add `[assembly: DisableServiceProviderOperationItemDiscovery]` in `AssemblyInfo.cs`, when you do not use `[ServiceProviderOperationItem]`:
+
+```xml
+<PropertyGroup>
+    <DisableServiceProviderOperationItemDiscovery>true</DisableServiceProviderOperationItemDiscovery>
+</PropertyGroup>
+```
+
+Or via assembly attribute:
+
+```csharp
+using SharpServiceCollection.Attributes;
+
+[assembly: DisableServiceProviderOperationItemDiscovery]
+```
+
+To disable all generators:
 
 ```xml
 
 <PropertyGroup>
     <DisableInjectableDependencyDiscovery>true</DisableInjectableDependencyDiscovery>
     <DisableServiceRegistrationItemDiscovery>true</DisableServiceRegistrationItemDiscovery>
+    <DisableServiceProviderOperationItemDiscovery>true</DisableServiceProviderOperationItemDiscovery>
 </PropertyGroup>
+```
+
+## Execute Post-Build Operations with IServiceProvider
+
+Use `[ServiceProviderOperationItem]` with `IServiceProviderOperation` or `IServiceProviderOperation<TContext>` for work that runs **after** `Build()` using the built `IServiceProvider` (such as migrations, seeding, or storage checks). Each operation runs in its own `CreateAsyncScope()` (or `CreateScope()` on older `DI.Abstractions`) so scoped services resolve and dispose cleanly per operation.
+
+```csharp
+using SharpServiceCollection.Attributes;
+using SharpServiceCollection.Interfaces;
+
+public sealed record DbSetupContext(bool DryRun = false);
+
+[ServiceProviderOperationItem(Priority = 200)]
+public sealed class MigrationOperation : IServiceProviderOperation<DbSetupContext>
+{
+    public async Task ExecuteAsync(
+        IServiceProvider serviceProvider,
+        DbSetupContext context,
+        CancellationToken cancellationToken = default)
+    {
+        var migrator = serviceProvider.GetRequiredService<IDbMigrator>();
+        await migrator.MigrateAsync(dryRun: context.DryRun, cancellationToken: cancellationToken);
+    }
+}
+```
+
+Enable root generation in your startup project (independent of `ServiceRegistrationRoot`) via `.csproj`:
+
+```xml
+<PropertyGroup>
+    <ServiceProviderOperationRoot>true</ServiceProviderOperationRoot>
+</PropertyGroup>
+```
+
+Or via assembly attribute `[assembly: ServiceProviderOperationRoot]`, then call:
+
+```csharp
+await host.Services.ExecuteServiceProviderOperationsAsync(new DbSetupContext(), cancellationToken);
 ```
 
 ## Diagnostics
@@ -672,6 +730,10 @@ The source generator reports clear diagnostics when an attribute or registration
 | SSC007 | Error    | A type marked with `[InjectableDependency]` must be concrete (non-abstract, non-static) and accessible (public/internal) |
 | SSC008 | Error    | A type marked with `[InjectableDependency<T>]` must implement or inherit `T`                                             |
 | SSC009 | Error    | A type marked with `[ServiceRegistrationItem]` must be non-generic, accessible, and have an accessible parameterless constructor |
+| SSC010 | Error    | A type marked with `[ServiceProviderOperationItem]` must be `sealed`                                                     |
+| SSC011 | Error    | A type marked with `[ServiceProviderOperationItem]` must implement `IServiceProviderOperation` or `IServiceProviderOperation<TContext>` |
+| SSC012 | Error    | A type marked with `[ServiceProviderOperationItem]` must be non-generic, accessible, and have an accessible parameterless constructor |
+| SSC013 | Error    | A type marked with `[ServiceProviderOperationItem]` cannot use `CancellationToken` as `TContext`                         |
 
 Fix the reported source code and rebuild. The generator will run again automatically.
 

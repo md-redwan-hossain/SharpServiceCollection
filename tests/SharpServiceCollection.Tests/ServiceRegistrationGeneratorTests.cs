@@ -42,20 +42,14 @@ public sealed class ServiceRegistrationGeneratorTests
                     """);
 
         Assert.Contains(
-            "ServiceRegistrationAggregator_Api_Host",
+            "ServiceRegistrationAggregator_Api_Host_",
             aggregator,
             StringComparison.Ordinal);
-        Assert.Contains("RegisterAsync_0_000000", aggregator, StringComparison.Ordinal);
-        Assert.Contains("RegisterAsync_1_000001", aggregator, StringComparison.Ordinal);
+        Assert.Contains("RegisterAsync_1_000000", aggregator, StringComparison.Ordinal);
+        Assert.Contains("RegisterAsync_0_000001", aggregator, StringComparison.Ordinal);
 
-        Assert.Contains(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_1_000001(services)",
-            root,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_000000(services)",
-            root,
-            StringComparison.Ordinal);
+        Assert.Contains(".RegisterAsync_1_000000(services)", root, StringComparison.Ordinal);
+        Assert.Contains(".RegisterAsync_0_000001(services)", root, StringComparison.Ordinal);
         Assert.DoesNotContain(
             "new global::Api.Host.ServiceRegistrations.ConfigureOpenTelemetry()",
             root,
@@ -65,12 +59,8 @@ public sealed class ServiceRegistrationGeneratorTests
             root,
             StringComparison.Ordinal);
 
-        var priorityOne = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_1_000001",
-            StringComparison.Ordinal);
-        var priorityZero = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_000000",
-            StringComparison.Ordinal);
+        var priorityOne = root.IndexOf(".RegisterAsync_1_000000", StringComparison.Ordinal);
+        var priorityZero = root.IndexOf(".RegisterAsync_0_000001", StringComparison.Ordinal);
         Assert.True(priorityOne >= 0 && priorityZero >= 0);
         Assert.True(priorityOne < priorityZero, "Higher Priority should run before lower Priority");
     }
@@ -132,12 +122,8 @@ public sealed class ServiceRegistrationGeneratorTests
         var highModule = root.IndexOf(
             "ServiceRegistrationAggregator_Common_Application.RegisterAsync_9000_0",
             StringComparison.Ordinal);
-        var hostPriorityOne = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_1_000001",
-            StringComparison.Ordinal);
-        var hostPriorityZero = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_000000",
-            StringComparison.Ordinal);
+        var hostPriorityOne = root.IndexOf(".RegisterAsync_1_000000", StringComparison.Ordinal);
+        var hostPriorityZero = root.IndexOf(".RegisterAsync_0_000001", StringComparison.Ordinal);
         var lowModule = root.IndexOf(
             "ServiceRegistrationAggregator_Common_Application.RegisterAsync_0_1",
             StringComparison.Ordinal);
@@ -174,15 +160,11 @@ public sealed class ServiceRegistrationGeneratorTests
                     }
                     """);
 
-        Assert.Contains("RegisterAsync_neg5_000000", aggregator, StringComparison.Ordinal);
-        Assert.Contains("RegisterAsync_0_000001", aggregator, StringComparison.Ordinal);
+        Assert.Contains("RegisterAsync_0_000000", aggregator, StringComparison.Ordinal);
+        Assert.Contains("RegisterAsync_neg5_000001", aggregator, StringComparison.Ordinal);
 
-        var zero = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_0_000001",
-            StringComparison.Ordinal);
-        var negative = root.IndexOf(
-            "ServiceRegistrationAggregator_Api_Host.RegisterAsync_neg5_000000",
-            StringComparison.Ordinal);
+        var zero = root.IndexOf(".RegisterAsync_0_000000", StringComparison.Ordinal);
+        var negative = root.IndexOf(".RegisterAsync_neg5_000001", StringComparison.Ordinal);
         Assert.True(zero >= 0 && negative >= 0);
         Assert.True(zero < negative, "Priority 0 should run before Priority -5");
     }

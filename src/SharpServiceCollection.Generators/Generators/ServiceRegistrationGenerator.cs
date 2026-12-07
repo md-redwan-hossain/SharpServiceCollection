@@ -15,7 +15,6 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
     private const string LibraryNamespaceName = "SharpServiceCollection";
     private const string DisablePropertyName = "build_property.DisableServiceRegistrationItemDiscovery";
     private const string AttributesNamespaceName = "Attributes";
-    private const string InterfacesNamespaceName = "Interfaces";
     private const string GeneratedSubnamespaceName = "Generated";
 
     private const string InterfaceName = nameof(IServiceRegistration);
@@ -31,10 +30,10 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
     private const string AggregatorGeneratedFileName = "SharpServiceCollection.ServiceRegistration.Aggregator.g.cs";
     private const string PriorityPropertyName = nameof(ServiceRegistrationItemAttribute.Priority);
     private const string RootPropertyName = "ServiceRegistrationRoot";
-    private const string RegisterMethodName = "RegisterAsync";
+    private const string RegisterMethodPrefix = "RegisterAsync_";
 
     private const string ServiceCollectionMetadataName =
-        "global::Microsoft.Extensions.DependencyInjection.IServiceCollection";
+        "Microsoft.Extensions.DependencyInjection.IServiceCollection";
 
     private const string GeneratedNamespace = $"{LibraryNamespaceName}.{GeneratedSubnamespaceName}";
     private const string AggregatorNamePrefix = "ServiceRegistrationAggregator_";
@@ -82,20 +81,25 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
                 string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
 
         var assemblyMeta = context.CompilationProvider
-            .Select(static (compilation, ct) => ExtractAssemblyMeta(compilation, ct));
+            .Select(static (compilation, cancellationToken) => ExtractAssemblyMeta(compilation, cancellationToken))
+            .WithTrackingName("ServiceRegistration_AssemblyMeta");
 
         var analyzedCandidates = context.SyntaxProvider
             .ForAttributeWithMetadataName(
                 AttributeMetadataName,
-                static (node, _) => node is ClassDeclarationSyntax,
-                static (ctx, ct) => AnalyzeClass(ctx, ct));
+                static (node, _) => node is ClassDeclarationSyntax or RecordDeclarationSyntax,
+                static (ctx, cancellationToken) => AnalyzeClass(ctx, cancellationToken))
+            .WithTrackingName("ServiceRegistration_AnalyzedCandidates");
 
         var effectiveDisabled = isDisabled
             .Combine(assemblyMeta.Select(static (meta, _) => meta.HasDisableDiscoveryAttribute))
             .Select(static (pair, _) => pair.Left || pair.Right);
 
         context.RegisterSourceOutput(
-            analyzedCandidates.Combine(effectiveDisabled),
+            analyzedCandidates
+                .Select(static (a, _) => a.Diagnostics)
+                .Where(static d => !d.IsEmpty)
+                .Combine(effectiveDisabled),
             static (spc, input) =>
             {
                 if (input.Right)
@@ -106,13 +110,16 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
                 ReportDiagnostics(spc, input.Left);
             });
 
-        var collectedCandidates = analyzedCandidates
+        var collectedDescriptors = analyzedCandidates
+            .Select(static (a, _) => a.Descriptors)
+            .Where(static d => !d.IsEmpty)
             .Collect()
-            .Select(static (items, _) => new EquatableArray<RegistrationAnalysis>(items));
+            .Select(static (items, _) => new EquatableArray<EquatableArray<RegistrationDescriptor>>(items))
+            .WithTrackingName("ServiceRegistration_CollectedDescriptors");
 
         var projectSource = assemblyMeta
             .Select(static (meta, _) => meta.AssemblyName)
-            .Combine(collectedCandidates)
+            .Combine(collectedDescriptors)
             .Combine(effectiveDisabled);
 
         context.RegisterSourceOutput(
@@ -134,15 +141,16 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
 
         var referencedAggregators = context.CompilationProvider
             .Combine(effectiveIsRoot)
-            .Select(static (pair, ct) =>
+            .Select(static (pair, cancellationToken) =>
                 pair.Right
                     ? new EquatableArray<AggregatorMethod>(
-                        ImmutableArray.CreateRange(FindReferencedAggregators(pair.Left, ct)))
-                    : EquatableArray<AggregatorMethod>.Empty);
+                        ImmutableArray.CreateRange(FindReferencedAggregators(pair.Left, cancellationToken)))
+                    : EquatableArray<AggregatorMethod>.Empty)
+            .WithTrackingName("ServiceRegistration_ReferencedAggregators");
 
         var rootSource = assemblyMeta
             .Select(static (meta, _) => meta.AssemblyName)
-            .Combine(collectedCandidates)
+            .Combine(collectedDescriptors)
             .Combine(referencedAggregators)
             .Combine(effectiveIsRoot);
 
@@ -180,11 +188,11 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
                 continue;
             }
 
-            if (IsLibraryAttribute(attributeClass, RootAttributeName))
+            if (AggregatorGeneratorHelpers.IsLibraryAttribute(attributeClass, RootAttributeName))
             {
                 hasRootAttribute = true;
             }
-            else if (IsLibraryAttribute(attributeClass, DisableDiscoveryAttributeName))
+            else if (AggregatorGeneratorHelpers.IsLibraryAttribute(attributeClass, DisableDiscoveryAttributeName))
             {
                 hasDisableDiscoveryAttribute = true;
             }
@@ -198,28 +206,13 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
         };
     }
 
-    private static bool IsLibraryAttribute(INamedTypeSymbol attributeClass, string expectedName)
-    {
-        if (attributeClass.Name != expectedName)
-        {
-            return false;
-        }
-
-        var attributesNamespace = attributeClass.ContainingNamespace;
-        var libraryNamespace = attributesNamespace.ContainingNamespace;
-
-        return attributesNamespace.Name == AttributesNamespaceName &&
-               libraryNamespace.Name == LibraryNamespaceName &&
-               libraryNamespace.ContainingNamespace.IsGlobalNamespace;
-    }
-
     private static RegistrationAnalysis AnalyzeClass(
         GeneratorAttributeSyntaxContext context,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (context.TargetSymbol is not INamedTypeSymbol classSymbol)
+        if (context.TargetSymbol is not INamedTypeSymbol classSymbol || classSymbol.TypeKind != TypeKind.Class)
         {
             return new RegistrationAnalysis
             {
@@ -235,14 +228,14 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
 
         foreach (var implementedInterface in interfaces)
         {
-            if (IsServiceRegistrationInterface(implementedInterface))
+            if (AggregatorGeneratorHelpers.IsLibraryInterface(implementedInterface, InterfaceName))
             {
                 hasServiceRegistration = true;
                 break;
             }
         }
 
-        var isInstantiable = IsInstantiableFromGeneratedCode(classSymbol);
+        var isInstantiable = AggregatorGeneratorHelpers.IsInstantiableFromGeneratedCode(classSymbol);
 
         if (!classSymbol.IsSealed || !hasServiceRegistration || !isInstantiable)
         {
@@ -286,24 +279,47 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
         }
 
         var implementationTypeName = classSymbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-        var priority = GetPriority(context.Attributes);
+        var priority = AggregatorGeneratorHelpers.GetPriority(context.Attributes, PriorityPropertyName);
         var descriptors = ImmutableArray.CreateBuilder<RegistrationDescriptor>(2);
+        var extraDiagnostics = ImmutableArray.CreateBuilder<PendingDiagnostic>();
 
         foreach (var implementedInterface in interfaces)
         {
-            if (!IsServiceRegistrationInterface(implementedInterface))
+            if (!AggregatorGeneratorHelpers.IsLibraryInterface(implementedInterface, InterfaceName))
             {
                 continue;
             }
 
-            var contextTypeName = implementedInterface.Arity == 1
-                ? implementedInterface.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-                : null;
+            string? contextTypeName = null;
+            string? contextCastTypeName = null;
+            if (implementedInterface.Arity == 1)
+            {
+                var contextType = implementedInterface.TypeArguments[0];
+                if (AggregatorGeneratorHelpers.ContainsErrorType(contextType))
+                {
+                    continue;
+                }
+
+                if (!AggregatorGeneratorHelpers.IsPubliclyAccessibleType(contextType))
+                {
+                    extraDiagnostics.Add(new PendingDiagnostic
+                    {
+                        DiagnosticId = DiagnosticIds.ServiceRegistrationMustBeInstantiable,
+                        Location = location,
+                        Arg0 = classSymbol.Name
+                    });
+                    continue;
+                }
+
+                contextTypeName = AggregatorGeneratorHelpers.FormatCanonicalContextType(contextType);
+                contextCastTypeName = AggregatorGeneratorHelpers.FormatExactContextCastType(contextType);
+            }
 
             descriptors.Add(new RegistrationDescriptor
             {
                 ImplementationTypeName = implementationTypeName,
                 ContextTypeName = contextTypeName,
+                ContextCastTypeName = contextCastTypeName,
                 Priority = priority
             });
         }
@@ -311,78 +327,17 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
         return new RegistrationAnalysis
         {
             Descriptors = new EquatableArray<RegistrationDescriptor>(descriptors.ToImmutable()),
-            Diagnostics = EquatableArray<PendingDiagnostic>.Empty
+            Diagnostics = extraDiagnostics.Count == 0
+                ? EquatableArray<PendingDiagnostic>.Empty
+                : new EquatableArray<PendingDiagnostic>(extraDiagnostics.ToImmutable())
         };
-    }
-
-    private static bool IsInstantiableFromGeneratedCode(INamedTypeSymbol classSymbol)
-    {
-        if (classSymbol.IsAbstract || classSymbol.IsStatic || classSymbol.IsGenericType || classSymbol.IsFileLocal)
-        {
-            return false;
-        }
-
-        for (INamedTypeSymbol? current = classSymbol; current is not null; current = current.ContainingType)
-        {
-            if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
-            {
-                return false;
-            }
-        }
-
-        foreach (var ctor in classSymbol.InstanceConstructors)
-        {
-            if (ctor.Parameters.Length == 0 &&
-                ctor.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsServiceRegistrationInterface(INamedTypeSymbol interfaceSymbol)
-    {
-        if (interfaceSymbol.Name != InterfaceName || interfaceSymbol.Arity is not (0 or 1))
-        {
-            return false;
-        }
-
-        var interfacesNamespace = interfaceSymbol.ContainingNamespace;
-        var libraryNamespace = interfacesNamespace.ContainingNamespace;
-
-        return interfacesNamespace.Name == InterfacesNamespaceName &&
-               libraryNamespace.Name == LibraryNamespaceName &&
-               libraryNamespace.ContainingNamespace.IsGlobalNamespace;
-    }
-
-    private static int GetPriority(ImmutableArray<AttributeData> attributes)
-    {
-        foreach (var attribute in attributes)
-        {
-            foreach (var argument in attribute.NamedArguments)
-            {
-                if (argument.Key == PriorityPropertyName)
-                {
-                    return argument.Value.Value switch
-                    {
-                        int value => value,
-                        uint value when value <= int.MaxValue => (int)value,
-                        _ => 0
-                    };
-                }
-            }
-        }
-
-        return 0;
     }
 
     private static void ReportDiagnostics(
         SourceProductionContext context,
-        RegistrationAnalysis analysis)
+        EquatableArray<PendingDiagnostic> diagnostics)
     {
-        foreach (var diagnostic in analysis.Diagnostics)
+        foreach (var diagnostic in diagnostics)
         {
             var descriptor = diagnostic.DiagnosticId switch
             {
@@ -400,15 +355,15 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
     private static void GenerateProjectAggregator(
         SourceProductionContext context,
         string? assemblyName,
-        EquatableArray<RegistrationAnalysis> analyses)
+        EquatableArray<EquatableArray<RegistrationDescriptor>> descriptorGroups)
     {
-        var descriptors = GetDescriptors(analyses);
+        var descriptors = AggregatorGeneratorHelpers.FlattenDescriptors(descriptorGroups);
         if (descriptors.Count == 0 || assemblyName is null || string.IsNullOrWhiteSpace(assemblyName))
         {
             return;
         }
 
-        var aggregatorName = AggregatorNamePrefix + AssemblyNameSanitizer.Sanitize(assemblyName);
+        var aggregatorName = AggregatorNamePrefix + AssemblyNameSanitizer.SanitizeUnique(assemblyName);
         var source = ServiceRegistrationEmitter.BuildAggregatorSource(aggregatorName, descriptors);
         context.AddSource(AggregatorGeneratedFileName, source);
     }
@@ -416,10 +371,10 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
     private static void GenerateRootExtensions(
         SourceProductionContext context,
         string? assemblyName,
-        EquatableArray<RegistrationAnalysis> analyses,
+        EquatableArray<EquatableArray<RegistrationDescriptor>> descriptorGroups,
         EquatableArray<AggregatorMethod> referencedAggregators)
     {
-        var localDescriptors = GetDescriptors(analyses);
+        var localDescriptors = AggregatorGeneratorHelpers.FlattenDescriptors(descriptorGroups);
 
         if (localDescriptors.Count == 0 && referencedAggregators.IsEmpty)
         {
@@ -433,45 +388,45 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
         context.AddSource(GeneratedFileName, source);
     }
 
-    private static List<RegistrationDescriptor> GetDescriptors(
-        EquatableArray<RegistrationAnalysis> analyses)
-    {
-        var descriptors = new List<RegistrationDescriptor>();
-
-        foreach (var analysis in analyses)
-        {
-            if (analysis.HasDescriptors)
-            {
-                descriptors.AddRange(analysis.Descriptors);
-            }
-        }
-
-        descriptors.Sort(CompareDescriptors);
-        return descriptors;
-    }
-
     private static List<AggregatorMethod> FindReferencedAggregators(
         Compilation compilation,
         CancellationToken cancellationToken)
     {
         var aggregators = new List<AggregatorMethod>();
+        var serviceCollectionSymbol = compilation.GetTypeByMetadataName(ServiceCollectionMetadataName);
+        if (serviceCollectionSymbol is null)
+        {
+            return aggregators;
+        }
+
         var visitedAssemblies = new HashSet<IAssemblySymbol>(SymbolEqualityComparer.Default);
 
         foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!visitedAssemblies.Add(assembly))
+            if (AggregatorGeneratorHelpers.IsSystemOrMicrosoftAssembly(assembly.Name) ||
+                !visitedAssemblies.Add(assembly))
             {
                 continue;
             }
 
-            var expectedMetadataName =
-                $"{GeneratedNamespace}.{AggregatorNamePrefix}{AssemblyNameSanitizer.Sanitize(assembly.Name)}";
-            var aggregatorType = assembly.GetTypeByMetadataName(expectedMetadataName);
+            var uniqueMetadataName =
+                $"{GeneratedNamespace}.{AggregatorNamePrefix}{AssemblyNameSanitizer.SanitizeUnique(assembly.Name)}";
+            var aggregatorType = assembly.GetTypeByMetadataName(uniqueMetadataName);
+            if (aggregatorType is null)
+            {
+                var legacyMetadataName =
+                    $"{GeneratedNamespace}.{AggregatorNamePrefix}{AssemblyNameSanitizer.Sanitize(assembly.Name)}";
+                if (!string.Equals(legacyMetadataName, uniqueMetadataName, StringComparison.Ordinal))
+                {
+                    aggregatorType = assembly.GetTypeByMetadataName(legacyMetadataName);
+                }
+            }
+
             if (aggregatorType is not null && HasAggregatorAttribute(aggregatorType))
             {
-                AddAggregatorMethods(aggregatorType, aggregators);
+                AddAggregatorMethods(compilation, serviceCollectionSymbol, aggregatorType, aggregators);
             }
         }
 
@@ -493,13 +448,8 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
     {
         foreach (var attribute in type.GetAttributes())
         {
-            var attributeClass = attribute.AttributeClass;
-            if (attributeClass is null || attributeClass.Name != AggregatorAttributeName)
-            {
-                continue;
-            }
-
-            if (IsLibraryAttribute(attributeClass, AggregatorAttributeName))
+            if (attribute.AttributeClass is { } attributeClass &&
+                AggregatorGeneratorHelpers.IsLibraryAttribute(attributeClass, AggregatorAttributeName))
             {
                 return true;
             }
@@ -509,6 +459,8 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
     }
 
     private static void AddAggregatorMethods(
+        Compilation compilation,
+        INamedTypeSymbol serviceCollectionSymbol,
         INamedTypeSymbol aggregator,
         List<AggregatorMethod> methods)
     {
@@ -522,16 +474,24 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
                     DeclaredAccessibility: Accessibility.Public,
                     Parameters.Length: 1 or 2
                 } registrationMethod ||
-                !TryGetPriority(registrationMethod.Name, out var priority) ||
-                registrationMethod.Parameters[0].Type.ToDisplayString(
-                    SymbolDisplayFormat.FullyQualifiedFormat) != ServiceCollectionMetadataName)
+                !AggregatorGeneratorHelpers.TryGetPriority(registrationMethod.Name, RegisterMethodPrefix, out var priority) ||
+                !SymbolEqualityComparer.Default.Equals(registrationMethod.Parameters[0].Type, serviceCollectionSymbol))
             {
                 continue;
             }
 
-            var contextTypeName = registrationMethod.Parameters.Length == 2
-                ? registrationMethod.Parameters[1].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-                : null;
+            string? contextTypeName = null;
+            if (registrationMethod.Parameters.Length == 2)
+            {
+                var contextType = registrationMethod.Parameters[1].Type;
+                if (AggregatorGeneratorHelpers.ContainsErrorType(contextType) ||
+                    !compilation.IsSymbolAccessibleWithin(contextType, compilation.Assembly))
+                {
+                    continue;
+                }
+
+                contextTypeName = AggregatorGeneratorHelpers.FormatCanonicalContextType(contextType);
+            }
 
             methods.Add(new AggregatorMethod
             {
@@ -542,54 +502,6 @@ public sealed class ServiceRegistrationGenerator : IIncrementalGenerator
                 SortKey = $"{aggregatorTypeName}.{registrationMethod.Name}"
             });
         }
-    }
-
-    private static bool TryGetPriority(string methodName, out int priority)
-    {
-        const string prefix = RegisterMethodName + "_";
-        if (!methodName.StartsWith(prefix, StringComparison.Ordinal))
-        {
-            priority = 0;
-            return false;
-        }
-
-        var priorityStart = prefix.Length;
-        var priorityEnd = methodName.IndexOf('_', priorityStart);
-        var priorityText = priorityEnd < 0
-            ? methodName.Substring(priorityStart)
-            : methodName.Substring(priorityStart, priorityEnd - priorityStart);
-
-        const string negPrefix = "neg";
-        if (priorityText.StartsWith(negPrefix, StringComparison.Ordinal) &&
-            long.TryParse(priorityText.Substring(negPrefix.Length), out var magnitude))
-        {
-            if (magnitude == (long)int.MaxValue + 1)
-            {
-                priority = int.MinValue;
-                return true;
-            }
-
-            if (magnitude is >= 0 and <= int.MaxValue)
-            {
-                priority = -(int)magnitude;
-                return true;
-            }
-        }
-
-        return int.TryParse(priorityText, out priority);
-    }
-
-    private static int CompareDescriptors(
-        RegistrationDescriptor left,
-        RegistrationDescriptor right)
-    {
-        var priorityComparison = left.Priority.CompareTo(right.Priority);
-
-        return priorityComparison != 0
-            ? priorityComparison
-            : StringComparer.Ordinal.Compare(
-                left.ImplementationTypeName,
-                right.ImplementationTypeName);
     }
 
     private readonly record struct AssemblyRegistrationMeta

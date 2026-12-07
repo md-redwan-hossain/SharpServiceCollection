@@ -300,7 +300,10 @@
         }
       },
       "sharpservicecollection": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "[8.0.0, )"
+        }
       },
       "sharpservicecollection.codefixes": {
         "type": "Project",
@@ -311,7 +314,7 @@
       "sharpservicecollection.dependencies": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.10, )"
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "[8.0.0, )"
         }
       },
       "sharpservicecollection.generators": {

@@ -2,8 +2,9 @@
 name: sharp-service-collection
 description: >-
   Register .NET services into IServiceCollection at compile time or via reflection using
-  SharpServiceCollection's [InjectableDependency] attributes and modular
-  [ServiceRegistrationItem] / IServiceRegistration startup orchestration.
+  SharpServiceCollection's [InjectableDependency] attributes, modular
+  [ServiceRegistrationItem] / IServiceRegistration startup orchestration, and post-build
+  [ServiceProviderOperationItem] / IServiceProviderOperation execution.
 ---
 
 # SharpServiceCollection
@@ -109,15 +110,51 @@ await builder.Services.AddServiceRegistrationItemsAsync();
 await builder.Services.AddServiceRegistrationItemsAsync(appStartupContext);
 ```
 
+## Post-Build Operations (`[ServiceProviderOperationItem]`)
+
+Use `[ServiceProviderOperationItem]` with `IServiceProviderOperation` or `IServiceProviderOperation<TContext>` for post-`Build()` work against the built `IServiceProvider` (migrations, seeding, storage setup). Each operation runs in its own `CreateAsyncScope()` (or `CreateScope()` fallback).
+
+```csharp
+[ServiceProviderOperationItem(Priority = 200)]
+public sealed class MigrationOperation : IServiceProviderOperation<DbSetupContext>
+{
+    public async Task ExecuteAsync(
+        IServiceProvider serviceProvider,
+        DbSetupContext context,
+        CancellationToken cancellationToken = default)
+    {
+        var migrator = serviceProvider.GetRequiredService<IDbMigrator>();
+        await migrator.MigrateAsync(dryRun: context.DryRun, cancellationToken: cancellationToken);
+    }
+}
+```
+
+Enable root generation in the startup project (strictly separate from `ServiceRegistrationRoot`):
+```csharp
+// In host AssemblyInfo.cs or <ServiceProviderOperationRoot>true</ServiceProviderOperationRoot> in .csproj:
+[assembly: ServiceProviderOperationRoot]
+
+// In Program.cs (after Build()):
+await host.Services.ExecuteServiceProviderOperationsAsync(cancellationToken);
+await host.Services.ExecuteServiceProviderOperationsAsync(dbSetupContext, cancellationToken);
+```
+
+**Important post-build rules:**
+- Classes/records marked with `[ServiceProviderOperationItem]` must be `sealed` (`SSC010`), implement `IServiceProviderOperation` or `IServiceProviderOperation<TContext>` (`SSC011`), be non-generic and `public`/`internal` with an accessible parameterless (or all-optional) constructor and no unsatisfied `required` members (`SSC012`).
+- `TContext` must be `public` and cannot be `CancellationToken` (`SSC013`).
+- Generated `ExecuteServiceProviderOperationsAsync` throws `ArgumentNullException` if `serviceProvider` is `null`, checks `cancellationToken.ThrowIfCancellationRequested()` before each operation, and wraps each operation in its own `CreateAsyncScope()` (or `CreateScope()` fallback).
+
 ## Opt-Out & Configuration
 
 | Goal | Assembly Attribute (Recommended) | MSBuild Property |
 | --- | --- | --- |
-| Enable root orchestration | `[assembly: ServiceRegistrationRoot]` | `<ServiceRegistrationRoot>true</ServiceRegistrationRoot>` |
+| Enable service registration root | `[assembly: ServiceRegistrationRoot]` | `<ServiceRegistrationRoot>true</ServiceRegistrationRoot>` |
+| Enable service provider operation root | `[assembly: ServiceProviderOperationRoot]` | `<ServiceProviderOperationRoot>true</ServiceProviderOperationRoot>` |
 | Disable attributed DI generation | `[assembly: DisableInjectableDependencyDiscovery]` | `<DisableInjectableDependencyDiscovery>true</DisableInjectableDependencyDiscovery>` |
 | Disable `[ServiceRegistrationItem]` generation | `[assembly: DisableServiceRegistrationItemDiscovery]` | `<DisableServiceRegistrationItemDiscovery>true</DisableServiceRegistrationItemDiscovery>` |
+| Disable `[ServiceProviderOperationItem]` generation | `[assembly: DisableServiceProviderOperationItemDiscovery]` | `<DisableServiceProviderOperationItemDiscovery>true</DisableServiceProviderOperationItemDiscovery>` |
 
-## Diagnostics (`SSC001`-`SSC009`)
+## Diagnostics (`SSC001`-`SSC013`)
 
 | ID | Meaning |
 | --- | --- |
@@ -130,3 +167,7 @@ await builder.Services.AddServiceRegistrationItemsAsync(appStartupContext);
 | `SSC007` | `[InjectableDependency]` target must be concrete (non-abstract, non-static) and accessible (`public`/`internal`) |
 | `SSC008` | `[InjectableDependency<T>]` class must implement or inherit `T` |
 | `SSC009` | `[ServiceRegistrationItem]` class must be non-generic, accessible, and have an accessible parameterless constructor |
+| `SSC010` | `[ServiceProviderOperationItem]` class must be `sealed` |
+| `SSC011` | `[ServiceProviderOperationItem]` class must implement `IServiceProviderOperation` or `IServiceProviderOperation<TContext>` |
+| `SSC012` | `[ServiceProviderOperationItem]` class must be non-generic, accessible, and have an accessible parameterless constructor |
+| `SSC013` | `[ServiceProviderOperationItem]` cannot use `CancellationToken` as `TContext` |

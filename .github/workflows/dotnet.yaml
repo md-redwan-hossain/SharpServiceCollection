@@ -8,7 +8,7 @@ on:
     branches: [ "main", "develop" ]
 
 concurrency:
-  group: ci-${{ github.base_ref || github.ref_name }}
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 
@@ -34,3 +34,6 @@ jobs:
 
       - name: Run tests
         run: dotnet test "SharpServiceCollection.slnx" --configuration Release --no-build --no-restore --verbosity normal
+
+      - name: Pack NuGet package
+        run: dotnet pack "src/SharpServiceCollection/SharpServiceCollection.csproj" --configuration Release --no-build --no-restore --output ./artifacts

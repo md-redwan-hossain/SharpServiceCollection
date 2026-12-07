@@ -56,8 +56,9 @@ internal static class InjectableDependencyEmitter
         string? assemblyName)
     {
         var sanitisedAssemblyName = AssemblyNameSanitizer.Sanitize(assemblyName);
-        var publicClassName = $"{GeneratedCode.PublicExtensionsClassPrefix}{sanitisedAssemblyName}";
-        var localClassName = $"{GeneratedCode.LocalExtensionsClassPrefix}{sanitisedAssemblyName}";
+        var uniqueAssemblyName = AssemblyNameSanitizer.SanitizeUnique(assemblyName);
+        var publicClassName = $"{GeneratedCode.PublicExtensionsClassPrefix}{uniqueAssemblyName}";
+        var localClassName = $"{GeneratedCode.LocalExtensionsClassPrefix}{uniqueAssemblyName}";
         var assemblySpecificMethodName = $"{GeneratedCode.AddServicesMethodNamePrefix}{sanitisedAssemblyName}";
         var registrationsSource = BuildRegistrationsSource(registrations);
 
@@ -81,6 +82,11 @@ internal static class InjectableDependencyEmitter
                      public static {{DependencyInjection.ServiceCollectionType}} {{assemblySpecificMethodName}}(
                          this {{DependencyInjection.ServiceCollectionType}} services)
                      {
+                 {{Indent}}if (services is null)
+                 {{Indent}}{
+                 {{Indent}}    throw new global::System.ArgumentNullException(nameof(services));
+                 {{Indent}}}
+
                  {{registrationsSource}}
                  {{Indent}}return services;
                      }

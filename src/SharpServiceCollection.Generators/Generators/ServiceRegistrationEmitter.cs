@@ -51,7 +51,7 @@ internal static class ServiceRegistrationEmitter
         if (localDescriptors.Count > 0 && !string.IsNullOrWhiteSpace(assemblyName))
         {
             var aggregatorTypeName =
-                $"global::{GeneratedNamespace}.{AggregatorNamePrefix}{AssemblyNameSanitizer.Sanitize(assemblyName)}";
+                $"global::{GeneratedNamespace}.{AggregatorNamePrefix}{AssemblyNameSanitizer.SanitizeUnique(assemblyName)}";
 
             for (var index = 0; index < localDescriptors.Count; index++)
             {
@@ -84,7 +84,7 @@ internal static class ServiceRegistrationEmitter
 
         foreach (var calls in groups.Values)
         {
-            calls.Sort(CompareRootRegistrationCalls);
+            calls.Sort(AggregatorGeneratorHelpers.CompareRootCalls);
         }
 
         var orderedGroups = new List<KeyValuePair<string, List<RootRegistrationCall>>>(groups);
@@ -110,19 +110,14 @@ internal static class ServiceRegistrationEmitter
     }
 
     private static string FormatMethodName(int priority, int index) =>
-        $"{RegisterMethodName}_{FormatPriorityToken(priority)}_{index:D6}";
-
-    private static string FormatPriorityToken(int priority) =>
-        priority >= 0 ? priority.ToString() : "neg" + (-(long)priority);
+        $"{RegisterMethodName}_{AggregatorGeneratorHelpers.FormatPriorityToken(priority)}_{index:D6}";
 
     private static void AppendAggregatorMethod(
         StringBuilder builder,
         string methodName,
         RegistrationDescriptor registration)
     {
-        builder.Append("    public static async Task<")
-            .Append(ServiceCollectionType)
-            .Append("> ")
+        builder.Append("    public static Task ")
             .Append(methodName)
             .AppendLine("(");
         builder.Append("        ").Append(ServiceCollectionType).Append(" services");
@@ -134,10 +129,10 @@ internal static class ServiceRegistrationEmitter
         }
 
         builder.AppendLine(")");
-        builder.AppendLine("    {");
+
         if (registration.ContextTypeName is null)
         {
-            builder.Append("        await ((")
+            builder.Append("        => ((")
                 .Append(ServiceRegistrationInterfaceType)
                 .Append(")new ")
                 .Append(registration.ImplementationTypeName)
@@ -145,17 +140,16 @@ internal static class ServiceRegistrationEmitter
         }
         else
         {
-            builder.Append("        await ((")
+            var castContextType = registration.ContextCastTypeName ?? registration.ContextTypeName;
+            builder.Append("        => ((")
                 .Append(ServiceRegistrationInterfaceType)
                 .Append("<")
-                .Append(registration.ContextTypeName)
+                .Append(castContextType)
                 .Append(">)new ")
                 .Append(registration.ImplementationTypeName)
                 .AppendLine("()).RegisterAsync(services, context);");
         }
 
-        builder.AppendLine("        return services;");
-        builder.AppendLine("    }");
         builder.AppendLine();
     }
 
@@ -181,14 +175,6 @@ internal static class ServiceRegistrationEmitter
         });
     }
 
-    private static int CompareRootRegistrationCalls(RootRegistrationCall left, RootRegistrationCall right)
-    {
-        var priorityComparison = right.Priority.CompareTo(left.Priority);
-        return priorityComparison != 0
-            ? priorityComparison
-            : StringComparer.Ordinal.Compare(left.SortKey, right.SortKey);
-    }
-
     private static void AppendRootMethod(
         StringBuilder builder,
         string contextTypeName,
@@ -207,6 +193,12 @@ internal static class ServiceRegistrationEmitter
 
         builder.AppendLine(")");
         builder.AppendLine("    {");
+        builder.AppendLine("        if (services is null)");
+        builder.AppendLine("        {");
+        builder.AppendLine("            throw new global::System.ArgumentNullException(nameof(services));");
+        builder.AppendLine("        }");
+        builder.AppendLine();
+
         foreach (var call in calls)
         {
             builder.AppendLine(call.Call);

@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using SharpServiceCollection.Attributes;
+using SharpServiceCollection.Constants;
 using SharpServiceCollection.Enums;
 
 namespace SharpServiceCollection.Extensions;
@@ -15,19 +16,6 @@ public static class ServiceCollectionExtensions
 {
     private static readonly Type AttributeBaseType = typeof(InjectableDependencyAttributeBase);
     private static readonly Type GenericAttributeDef = typeof(InjectableDependencyAttribute<>);
-
-    private static readonly HashSet<string> IgnoredFrameworkInterfaces = new(StringComparer.Ordinal)
-    {
-        "System.IDisposable",
-        "System.IAsyncDisposable",
-        "System.ICloneable",
-        "System.IComparable",
-        "System.IComparable`1",
-        "System.IEquatable`1",
-        "System.Collections.IStructuralComparable",
-        "System.Collections.IStructuralEquatable",
-        "System.Runtime.Serialization.ISerializable"
-    };
 
     private readonly record struct RegistrationEntry
     {
@@ -63,16 +51,34 @@ public static class ServiceCollectionExtensions
         entries.Sort(static (a, b) =>
         {
             var cmp = b.Priority.CompareTo(a.Priority);
-            return cmp != 0
-                ? cmp
-                : StringComparer.Ordinal.Compare(
-                    a.ImplementationType.FullName ?? a.ImplementationType.Name,
-                    b.ImplementationType.FullName ?? b.ImplementationType.Name);
+            if (cmp != 0) return cmp;
+            cmp = StringComparer.Ordinal.Compare(
+                a.ImplementationType.FullName ?? a.ImplementationType.Name,
+                b.ImplementationType.FullName ?? b.ImplementationType.Name);
+            if (cmp != 0) return cmp;
+            cmp = StringComparer.Ordinal.Compare(
+                a.ServiceType.FullName ?? a.ServiceType.Name,
+                b.ServiceType.FullName ?? b.ServiceType.Name);
+            if (cmp != 0) return cmp;
+            cmp = StringComparer.Ordinal.Compare(a.Key, b.Key);
+            if (cmp != 0) return cmp;
+            cmp = a.Lifetime.CompareTo(b.Lifetime);
+            if (cmp != 0) return cmp;
+            cmp = a.TryAdd.CompareTo(b.TryAdd);
+            return cmp != 0 ? cmp : a.Enumerable.CompareTo(b.Enumerable);
         });
+
+        var seen = new HashSet<(Type ServiceType, Type ImplementationType, string Key,
+            InstanceLifetime Lifetime, bool TryAdd, bool Enumerable)>();
 
         foreach (var entry in entries)
         {
-            RegisterEntry(services, entry);
+            var dedupKey = (entry.ServiceType, entry.ImplementationType, entry.Key,
+                entry.Lifetime, entry.TryAdd, entry.Enumerable);
+            if (seen.Add(dedupKey))
+            {
+                RegisterEntry(services, entry);
+            }
         }
 
         return services;
@@ -84,7 +90,7 @@ public static class ServiceCollectionExtensions
 
         foreach (var implType in GetLoadableTypes(assembly))
         {
-            if (!implType.IsClass || implType.IsAbstract)
+            if (!IsAccessibleImplementation(implType))
             {
                 continue;
             }
@@ -144,6 +150,7 @@ public static class ServiceCollectionExtensions
                         TryResolveInterfaceServiceType(iface, implType, out var serviceType))
                     {
                         entries.Add(CreateEntry(serviceType, implType, attr));
+                        break;
                     }
                 }
                 break;
@@ -165,15 +172,47 @@ public static class ServiceCollectionExtensions
         }
     }
 
+    private static bool IsAccessibleImplementation(Type implType)
+    {
+        if (!implType.IsClass || implType.IsAbstract)
+        {
+            return false;
+        }
+
+        if (implType.Name.Length > 0 && implType.Name[0] == '<' && implType.Name.Contains("__"))
+        {
+            return false;
+        }
+
+        for (Type? current = implType; current is not null; current = current.DeclaringType)
+        {
+            if (current.IsNestedPrivate || current.IsNestedFamily || current.IsNestedFamANDAssem)
+            {
+                return false;
+            }
+
+            if (current != implType && current.IsGenericTypeDefinition)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static bool TryResolveInterfaceServiceType(Type iface, Type implType, out Type serviceType)
     {
         if (implType.IsGenericTypeDefinition)
         {
-            if (iface.IsGenericType &&
-                iface.GetGenericArguments().Length == implType.GetGenericArguments().Length)
+            var implArgs = implType.GetGenericArguments();
+            if (iface.IsGenericType)
             {
-                serviceType = iface.GetGenericTypeDefinition();
-                return true;
+                var ifaceArgs = iface.GetGenericArguments();
+                if (ifaceArgs.Length == implArgs.Length && ifaceArgs.SequenceEqual(implArgs))
+                {
+                    serviceType = iface.GetGenericTypeDefinition();
+                    return true;
+                }
             }
 
             serviceType = null!;
@@ -190,43 +229,15 @@ public static class ServiceCollectionExtensions
         return false;
     }
 
-    private static bool IsAssignableService(Type serviceType, Type implType)
-    {
-        if (serviceType.IsAssignableFrom(implType))
-        {
-            return true;
-        }
-
-        if (!implType.IsGenericTypeDefinition || !serviceType.IsGenericTypeDefinition)
-        {
-            return false;
-        }
-
-        foreach (var iface in implType.GetInterfaces())
-        {
-            if (iface.IsGenericType && iface.GetGenericTypeDefinition() == serviceType)
-            {
-                return true;
-            }
-        }
-
-        for (var baseType = implType.BaseType; baseType is not null; baseType = baseType.BaseType)
-        {
-            if (baseType.IsGenericType && baseType.GetGenericTypeDefinition() == serviceType)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static bool IsAssignableService(Type serviceType, Type implType) =>
+        !implType.IsGenericTypeDefinition && serviceType.IsAssignableFrom(implType);
 
     private static bool IsIgnoredFrameworkInterface(Type iface)
     {
         var fullName = iface.IsGenericType
             ? iface.GetGenericTypeDefinition().FullName
             : iface.FullName;
-        return fullName is not null && IgnoredFrameworkInterfaces.Contains(fullName);
+        return fullName is not null && FrameworkInterfaces.Ignored.Contains(fullName);
     }
 
     private static RegistrationEntry CreateEntry(Type serviceType, Type implType, InjectableDependencyAttributeBase attr) =>

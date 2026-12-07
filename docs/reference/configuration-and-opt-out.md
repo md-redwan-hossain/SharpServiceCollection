@@ -1,14 +1,16 @@
 # Configuration & Opt-Out
 
-`SharpServiceCollection` includes two independent incremental source generators (`InjectableDependencyGenerator` and `ServiceRegistrationGenerator`). You can configure or disable either one per assembly using assembly attributes (recommended) or MSBuild properties.
+`SharpServiceCollection` includes three independent incremental source generators (`InjectableDependencyGenerator`, `ServiceRegistrationGenerator`, and `ServiceProviderOperationGenerator`). You can configure or disable any of them per assembly using assembly attributes (recommended) or MSBuild properties.
 
 ## Options Summary
 
 | Goal | Assembly Attribute (Recommended) | MSBuild Property (`.csproj`) |
 | --- | --- | --- |
-| Enable root startup orchestration | `[assembly: ServiceRegistrationRoot]` | `<ServiceRegistrationRoot>true</ServiceRegistrationRoot>` |
+| Enable service registration root | `[assembly: ServiceRegistrationRoot]` | `<ServiceRegistrationRoot>true</ServiceRegistrationRoot>` |
+| Enable service provider operation root | `[assembly: ServiceProviderOperationRoot]` | `<ServiceProviderOperationRoot>true</ServiceProviderOperationRoot>` |
 | Disable attributed DI generation | `[assembly: DisableInjectableDependencyDiscovery]` | `<DisableInjectableDependencyDiscovery>true</DisableInjectableDependencyDiscovery>` |
 | Disable `[ServiceRegistrationItem]` generation | `[assembly: DisableServiceRegistrationItemDiscovery]` | `<DisableServiceRegistrationItemDiscovery>true</DisableServiceRegistrationItemDiscovery>` |
+| Disable `[ServiceProviderOperationItem]` generation | `[assembly: DisableServiceProviderOperationItemDiscovery]` | `<DisableServiceProviderOperationItemDiscovery>true</DisableServiceProviderOperationItemDiscovery>` |
 
 ## Examples
 
@@ -19,16 +21,24 @@ using SharpServiceCollection.Attributes;
 
 // Host project enabling cross-project startup orchestration:
 [assembly: ServiceRegistrationRoot]
+[assembly: ServiceProviderOperationRoot]
 
-// Optional: disable attributed DI generation in a project that uses reflection instead:
-[assembly: DisableInjectableDependencyDiscovery]
+// Optional: disable unused generators in a pure domain/contracts assembly:
+// [assembly: DisableInjectableDependencyDiscovery]
+// [assembly: DisableServiceRegistrationItemDiscovery]
+// [assembly: DisableServiceProviderOperationItemDiscovery]
 ```
 
 ```xml [MyProject.csproj]
 <PropertyGroup>
+    <!-- Host project opt-in -->
     <ServiceRegistrationRoot>true</ServiceRegistrationRoot>
-    <DisableInjectableDependencyDiscovery>true</DisableInjectableDependencyDiscovery>
-    <DisableServiceRegistrationItemDiscovery>true</DisableServiceRegistrationItemDiscovery>
+    <ServiceProviderOperationRoot>true</ServiceProviderOperationRoot>
+
+    <!-- Optional opt-outs for pure domain/contract projects -->
+    <!-- <DisableInjectableDependencyDiscovery>true</DisableInjectableDependencyDiscovery> -->
+    <!-- <DisableServiceRegistrationItemDiscovery>true</DisableServiceRegistrationItemDiscovery> -->
+    <!-- <DisableServiceProviderOperationItemDiscovery>true</DisableServiceProviderOperationItemDiscovery> -->
 </PropertyGroup>
 ```
 
@@ -38,7 +48,7 @@ Disabling `InjectableDependencyDiscovery` suppresses only generated `AddAttribut
 
 ## Large-Solution Performance (30k-40k Classes)
 
-- Both generators use Roslyn's `ForAttributeWithMetadataName`, so the compiler only inspects classes actually carrying `[InjectableDependency]` or `[ServiceRegistrationItem]` rather than scanning all syntax trees.
-- Pipeline outputs use value-equatable records (`EquatableArray<T>` and `readonly record struct`) so unrelated edits inside method bodies reuse cached outputs without regenerating files.
-- `ServiceRegistrationGenerator` gates cross-assembly aggregator scanning strictly to `ServiceRegistrationRoot` projects, so non-root class libraries perform zero referenced-assembly scans on IDE edits.
-- For pure domain/contract assemblies that contain zero DI services or registration items, adding `[assembly: DisableInjectableDependencyDiscovery]` and `[assembly: DisableServiceRegistrationItemDiscovery]` skips output emission completely.
+- All three generators use Roslyn's `ForAttributeWithMetadataName`, so the compiler only inspects classes and records actually carrying `[InjectableDependency]`, `[ServiceRegistrationItem]`, or `[ServiceProviderOperationItem]` rather than scanning all syntax trees.
+- Pipeline outputs use value-equatable records (`EquatableArray<T>` and `readonly record struct`) and strip diagnostics before `.Collect()` so unrelated edits and whitespace changes reuse cached outputs without regenerating files.
+- `ServiceRegistrationGenerator` and `ServiceProviderOperationGenerator` gate cross-assembly aggregator scanning strictly to `ServiceRegistrationRoot` / `ServiceProviderOperationRoot` projects (and skip `System.*` / `Microsoft.*` framework assemblies), so non-root class libraries perform zero referenced-assembly scans on IDE edits.
+- For pure domain/contract assemblies that contain zero DI services, registrations, or post-build operations, adding `[assembly: DisableInjectableDependencyDiscovery]`, `[assembly: DisableServiceRegistrationItemDiscovery]`, and `[assembly: DisableServiceProviderOperationItemDiscovery]` skips output emission completely.

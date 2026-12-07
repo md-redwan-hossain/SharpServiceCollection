@@ -97,6 +97,40 @@ public sealed class SharpServiceCollectionCodeFixProviderTests
         Assert.Contains("public sealed class Service : IServiceRegistration", fixedCode);
     }
 
+    [Fact]
+    public async Task UnsealedOperationDiagnostic_SuggestsSealedClass()
+    {
+        const string code = "[ServiceProviderOperationItem] public class MigrationOp;";
+
+        var fixedCode = await ApplyFixAsync(code, "SSC010", "Make the operation class sealed",
+            code.IndexOf("class", StringComparison.Ordinal));
+
+        Assert.Contains("public sealed class MigrationOp", fixedCode);
+    }
+
+    [Fact]
+    public async Task MissingOperationInterfaceDiagnostic_SuggestsAddingInterfaceAndRemovingAttribute()
+    {
+        const string code = "[ServiceProviderOperationItem] public sealed class MigrationOp;";
+
+        var withInterface = await ApplyFixAsync(
+            code,
+            "SSC011",
+            "Implement IServiceProviderOperation interface",
+            code.IndexOf("class", StringComparison.Ordinal));
+
+        Assert.Contains("using SharpServiceCollection.Interfaces;", withInterface);
+        Assert.Contains("public sealed class MigrationOp : IServiceProviderOperation", withInterface);
+
+        var removed = await ApplyFixAsync(
+            code,
+            "SSC011",
+            "Remove ServiceProviderOperationItem attribute",
+            code.IndexOf("class", StringComparison.Ordinal));
+
+        Assert.DoesNotContain("ServiceProviderOperationItem", removed);
+    }
+
     private static async Task<string> ApplyFixAsync(
         string source,
         string diagnosticId,

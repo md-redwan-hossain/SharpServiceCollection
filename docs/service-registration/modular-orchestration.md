@@ -1,12 +1,16 @@
 # Multi-Project Modular Orchestration
 
-In modular monoliths and large solutions, `IServiceCollection` setup is typically split across many files and feature projects (database, messaging, auth, background workers, and module DI wiring). `[ServiceRegistrationItem]` lets the source generator discover every registration class across the host and referenced assemblies, sort them by `Priority`, and generate a single startup orchestration method.
+In modular monoliths and large solutions, `IServiceCollection` setup is typically split across many files and feature projects (persistence, messaging, auth, background workers, and module DI wiring). `[ServiceRegistrationItem]` lets the source generator discover every registration class or record across the host and referenced assemblies, sort them by `Priority`, and generate a single compile-time orchestration call.
+
+> **Prerequisite:** Add `[assembly: ServiceRegistrationRoot]` to your startup/host project's `AssemblyInfo.cs` (or `<ServiceRegistrationRoot>true</ServiceRegistrationRoot>` in its `.csproj`) so `AddServiceRegistrationItemsAsync(...)` is generated for that host.
 
 ## 1. Create a Registration Item
 
-Mark a `sealed`, non-generic, accessible (`public` or `internal`) class with an accessible parameterless constructor using `[ServiceRegistrationItem]`, and implement `IServiceRegistration` or `IServiceRegistration<TContext>`:
+Mark a `sealed`, non-generic, `public` or `internal` class (or `record`) with `[ServiceRegistrationItem]` and implement `IServiceRegistration` or `IServiceRegistration<TContext>`:
 
-```csharp
+::: code-group
+
+```csharp [Contextless (IServiceRegistration)]
 using Microsoft.Extensions.DependencyInjection;
 using SharpServiceCollection.Attributes;
 using SharpServiceCollection.Generated;
@@ -24,15 +28,13 @@ public sealed class OrdersRegistration : IServiceRegistration
 }
 ```
 
-Both implicit and explicit interface implementations (`Task IServiceRegistration.RegisterAsync(IServiceCollection services)`) are supported.
+```csharp [Context-Aware (TContext)]
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using SharpServiceCollection.Attributes;
+using SharpServiceCollection.Interfaces;
 
-`IServiceRegistration.RegisterAsync` intentionally takes no `CancellationToken` because it executes during host startup (`Program.cs`) before `IHostApplicationLifetime` exists.
-
-## 2. Pass Context with `IServiceRegistration<TContext>`
-
-When modules need `IConfiguration`, `IHostEnvironment`, or custom startup options, implement `IServiceRegistration<TContext>`:
-
-```csharp
 public sealed record AppStartupContext(
     IConfiguration Configuration,
     IHostEnvironment Environment);
@@ -48,27 +50,47 @@ public sealed class PaymentsRegistration : IServiceRegistration<AppStartupContex
 }
 ```
 
-The root generator groups registrations by `TContext` and creates a matching `AddServiceRegistrationItemsAsync(context)` overload for each distinct context type.
+```csharp [Record + Explicit Interface]
+using Microsoft.Extensions.DependencyInjection;
+using SharpServiceCollection.Attributes;
+using SharpServiceCollection.Interfaces;
 
-## 3. Enable the Host Project
+[ServiceRegistrationItem(Priority = 5)]
+internal sealed record MetricsRegistration : IServiceRegistration
+{
+    Task IServiceRegistration.RegisterAsync(IServiceCollection services)
+    {
+        services.AddSingleton<MetricsSink>();
+        return Task.CompletedTask;
+    }
+}
+```
 
-Mark the host assembly with `[assembly: ServiceRegistrationRoot]` (recommended):
+:::
 
-```csharp
+::: tip Why `IServiceRegistration` has no `CancellationToken`
+`RegisterAsync` runs during DI container setup in `Program.cs` before `builder.Build()` and `IHostApplicationLifetime` exist. For cancellable post-`Build()` work against the built container, use [`IServiceProviderOperation`](/service-registration/post-build-operations).
+:::
+
+## 2. Enable the Host Project
+
+::: code-group
+
+```csharp [AssemblyInfo.cs (Recommended)]
 using SharpServiceCollection.Attributes;
 
 [assembly: ServiceRegistrationRoot]
 ```
 
-Or enable it via MSBuild in the host `.csproj`:
-
-```xml
+```xml [Host.csproj]
 <PropertyGroup>
     <ServiceRegistrationRoot>true</ServiceRegistrationRoot>
 </PropertyGroup>
 ```
 
-Then invoke the generated orchestration overloads in `Program.cs`:
+:::
+
+Invoke the generated overloads in `Program.cs` before `builder.Build()`:
 
 ```csharp
 using SharpServiceCollection.Generated;
@@ -78,11 +100,31 @@ var builder = WebApplication.CreateBuilder(args);
 await builder.Services.AddServiceRegistrationItemsAsync();
 await builder.Services.AddServiceRegistrationItemsAsync(
     new AppStartupContext(builder.Configuration, builder.Environment));
+
+var app = builder.Build();
 ```
+
+## Contract & `TContext` Rules
+
+| Rule | Diagnostic | Details |
+| --- | --- | --- |
+| Must be `sealed` | `SSC005` | Classes and records with `[ServiceRegistrationItem]` must be `sealed`. |
+| Must implement contract | `SSC006` | Must implement `IServiceRegistration` or one or more `IServiceRegistration<TContext>` interfaces. |
+| Must be instantiable | `SSC009` | Must be non-generic, `public` or `internal`, not nested inside a generic outer type, and have an accessible parameterless (or single all-optional) constructor. Types with `required` members require `[SetsRequiredMembers]` on that constructor. |
+| `TContext` accessibility | `SSC009` | `TContext` (including type arguments) must be `public` so module aggregators can expose it publicly. |
+| `TContext` overload grouping | — | Overloads are grouped by canonical CLR signature (`dynamic` normalizes to `object`; tuple element names are ignored; `string` and `string?` share one overload while preserving nullable cast fidelity). |
+| Null guard & return value | — | Throws `ArgumentNullException` if `services` is `null`; returns `Task<IServiceCollection>` for fluent chaining. |
 
 ## Ordering & Multi-Project Scaling
 
-- Each module project generates a small public aggregator class (`ServiceRegistrationAggregator_{SanitizedAssemblyName}`) with zero-padded method indices (`RegisterAsync_{Priority}_{index:D6}`) so projects with 11+ same-priority items preserve exact alphabetical order.
-- Higher `Priority` runs first; negative priorities run after default `0`. Ties sort by full type name (`StringComparer.Ordinal`).
-- Only assemblies marked as `ServiceRegistrationRoot` scan referenced assemblies for aggregators, keeping IDE incremental builds fast in non-root class libraries across 30k-40k class solutions.
-- The root extension class (`GeneratedServiceRegistrationExtensions`) is `internal`, so multiple host projects in the same solution never collide with `CS0433`.
+- **Priority order:** Higher `Priority` runs first; negative priorities (including `int.MinValue`) run after `0`. Ties sort deterministically by fully qualified type name (`StringComparer.Ordinal`).
+- **Zero-padded aggregator methods:** Each module generates a public `ServiceRegistrationAggregator_{UniqueAssemblyName}` with `RegisterAsync_{Priority}_{index:D6}` methods, preserving exact alphabetical order even with 11+ same-priority items.
+- **Root-gated scanning:** Only `ServiceRegistrationRoot` projects scan referenced assemblies for aggregators, keeping incremental IDE builds fast in 30k–40k class solutions.
+- **No `CS0433` across hosts:** `GeneratedServiceRegistrationExtensions` is emitted as `internal`, so multiple host projects in the same solution never collide.
+
+## See Also
+
+- [Post-Build Operations (`IServiceProviderOperation`)](/service-registration/post-build-operations)
+- [Architecture & 30k–40k Class Performance](/reference/architecture-and-performance)
+- [Configuration & Opt-Out](/reference/configuration-and-opt-out)
+- [Diagnostics Reference (`SSC001`–`SSC013`)](/reference/diagnostics)

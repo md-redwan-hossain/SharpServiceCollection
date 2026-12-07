@@ -28,7 +28,7 @@ internal readonly struct EquatableArray<T>(ImmutableArray<T> array) : IEquatable
 
         for (var i = 0; i < left.Length; i++)
         {
-            if (!left[i].Equals(right[i]))
+            if (!EqualityComparer<T>.Default.Equals(left[i], right[i]))
             {
                 return false;
             }

@@ -33,5 +33,5 @@ internal readonly record struct PendingDiagnostic
     public required string DiagnosticId { get; init; }
     public required SourceLocationInfo? Location { get; init; }
     public required string Arg0 { get; init; }
-    public string Arg1 { get; init; }
+    public string? Arg1 { get; init; }
 }
