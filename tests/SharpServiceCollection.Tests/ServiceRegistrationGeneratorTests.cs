@@ -338,6 +338,89 @@ public sealed class ServiceRegistrationGeneratorTests
         }
     }
 
+    [Fact]
+    public void ReferencedAggregatorCache_InternalsVisibleToContext_DoesNotLeakAcrossCompilations()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        const string moduleSource = """
+            using System.Runtime.CompilerServices;
+            using System.Threading.Tasks;
+            using Microsoft.Extensions.DependencyInjection;
+            using SharpServiceCollection.Attributes;
+
+            [assembly: InternalsVisibleTo("FriendRootApp")]
+
+            namespace InternalCtx.Module
+            {
+                internal sealed class SecretContext;
+            }
+
+            namespace SharpServiceCollection.Generated
+            {
+                [ServiceRegistrationAggregator]
+                internal static class ServiceRegistrationAggregator_Common_Application
+                {
+                    public static Task RegisterAsync_10(IServiceCollection services, global::InternalCtx.Module.SecretContext context) => Task.CompletedTask;
+                    public static Task RegisterAsync_20(IServiceCollection services) => Task.CompletedTask;
+                }
+            }
+            """;
+
+        var moduleCompilation = CSharpCompilation.Create(
+            assemblyName: "Common.Application",
+            syntaxTrees: [ParseText(moduleSource, cancellationToken: ct)],
+            references: GetReferences(),
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        using var moduleStream = new MemoryStream();
+        var emitResult = moduleCompilation.Emit(moduleStream, cancellationToken: ct);
+        Assert.True(emitResult.Success, string.Join(Environment.NewLine, emitResult.Diagnostics.Select(d => d.ToString())));
+        moduleStream.Position = 0;
+        var moduleRef = MetadataReference.CreateFromStream(moduleStream);
+
+        static (CSharpCompilation OutputComp, string Generated) RunRoot(string rootAssemblyName, MetadataReference sharedRef, CancellationToken token)
+        {
+            var rootSource = """
+                using SharpServiceCollection.Attributes;
+                [assembly: ServiceRegistrationRoot]
+                namespace RootApp;
+                public static class Marker;
+                """;
+            var rootComp = CSharpCompilation.Create(
+                assemblyName: rootAssemblyName,
+                syntaxTrees: [ParseText(rootSource, cancellationToken: token)],
+                references: GetReferences([sharedRef]),
+                options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+            GeneratorDriver driver = CSharpGeneratorDriver.Create(new ServiceRegistrationGenerator());
+            driver = driver.RunGeneratorsAndUpdateCompilation(rootComp, out var outComp, out _, token);
+            var generated = string.Join(
+                Environment.NewLine,
+                driver.GetRunResult().GeneratedTrees.Select(t => t.GetText(token).ToString()));
+            return ((CSharpCompilation)outComp, generated);
+        }
+
+        // 1. Warm cache via FriendRootApp (has InternalsVisibleTo access to aggregator & SecretContext)
+        var (friendOut, friendGen) = RunRoot("FriendRootApp", moduleRef, ct);
+        Assert.Empty(friendOut.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error));
+        Assert.Contains("SecretContext", friendGen, StringComparison.Ordinal);
+        Assert.Contains("RegisterAsync_10", friendGen, StringComparison.Ordinal);
+        Assert.Contains("RegisterAsync_20", friendGen, StringComparison.Ordinal);
+
+        // 2. StrangerRootApp reuses the same MetadataReference but cannot see the internal aggregator or SecretContext
+        var (strangerOut, strangerGen) = RunRoot("StrangerRootApp", moduleRef, ct);
+        Assert.Empty(strangerOut.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error));
+        Assert.DoesNotContain("SecretContext", strangerGen, StringComparison.Ordinal);
+        Assert.DoesNotContain("RegisterAsync_10", strangerGen, StringComparison.Ordinal);
+        Assert.DoesNotContain("RegisterAsync_20", strangerGen, StringComparison.Ordinal);
+
+        // 3. Re-running FriendRootApp still includes SecretContext
+        var (friendOut2, friendGen2) = RunRoot("FriendRootApp", moduleRef, ct);
+        Assert.Empty(friendOut2.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error));
+        Assert.Contains("SecretContext", friendGen2, StringComparison.Ordinal);
+    }
+
     private static MetadataReference CompileModuleAggregator(string source)
     {
         var compilation = CSharpCompilation.Create(

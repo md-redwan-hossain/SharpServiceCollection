@@ -477,6 +477,101 @@ public sealed class ServiceProviderOperationGeneratorTests
         }
     }
 
+    [Fact]
+    public void ReferencedAggregatorCache_InternalsVisibleToAggregator_DoesNotLeakAcrossCompilations()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        // Discover the exact sanitized aggregator class name for "OpInternal.Module"
+        var (sampleAgg, _, _) = RunOperationGenerator("OpInternal.Module", """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using SharpServiceCollection.Attributes;
+            using SharpServiceCollection.Interfaces;
+            namespace OpInternal.Module;
+            [ServiceProviderOperationItem(Priority = 20)]
+            public sealed class DummyOp : IServiceProviderOperation
+            {
+                public Task ExecuteAsync(IServiceProvider serviceProvider, CancellationToken cancellationToken = default) => Task.CompletedTask;
+            }
+            """);
+        var aggClassLine = sampleAgg
+            .Split('\n')
+            .Select(l => l.Trim())
+            .Single(l => l.StartsWith("public static class ServiceProviderOperationAggregator_", StringComparison.Ordinal));
+        var aggClassName = aggClassLine["public static class ".Length..];
+
+        var moduleSource = $$"""
+            using System;
+            using System.Runtime.CompilerServices;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using SharpServiceCollection.Attributes;
+
+            [assembly: InternalsVisibleTo("OpFriendRootApp")]
+
+            namespace OpInternal.Module
+            {
+                internal sealed class SecretOpContext;
+            }
+
+            namespace SharpServiceCollection.Generated
+            {
+                [ServiceProviderOperationAggregator]
+                internal static class {{aggClassName}}
+                {
+                    public static Task ExecuteAsync_10(IServiceProvider serviceProvider, global::OpInternal.Module.SecretOpContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+                    public static Task ExecuteAsync_20(IServiceProvider serviceProvider, CancellationToken cancellationToken) => Task.CompletedTask;
+                }
+            }
+            """;
+
+        var moduleCompilation = CreateCompilation("OpInternal.Module", moduleSource);
+        using var moduleStream = new MemoryStream();
+        var emitResult = moduleCompilation.Emit(moduleStream, cancellationToken: ct);
+        Assert.True(emitResult.Success, string.Join(Environment.NewLine, emitResult.Diagnostics.Select(d => d.ToString())));
+        moduleStream.Position = 0;
+        var moduleRef = MetadataReference.CreateFromStream(moduleStream);
+
+        static (CSharpCompilation OutputComp, string Generated) RunRoot(string rootAssemblyName, MetadataReference sharedRef, CancellationToken token)
+        {
+            var rootSource = """
+                using SharpServiceCollection.Attributes;
+                [assembly: ServiceProviderOperationRoot]
+                namespace OpRootApp;
+                public static class Marker;
+                """;
+            var rootComp = CreateCompilation(rootAssemblyName, rootSource, [sharedRef]);
+            GeneratorDriver driver = CSharpGeneratorDriver.Create(new ServiceProviderOperationGenerator());
+            driver = driver.RunGeneratorsAndUpdateCompilation(rootComp, out var outComp, out _, token);
+            var generated = string.Join(
+                Environment.NewLine,
+                driver.GetRunResult().GeneratedTrees.Select(t => t.GetText(token).ToString()));
+            return ((CSharpCompilation)outComp, generated);
+        }
+
+        // 1. Warm cache via OpFriendRootApp (has InternalsVisibleTo access to aggregator & SecretOpContext)
+        var (friendOut, friendGen) = RunRoot("OpFriendRootApp", moduleRef, ct);
+        Assert.Empty(friendOut.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error));
+        Assert.Contains("SecretOpContext", friendGen, StringComparison.Ordinal);
+        Assert.Contains("ExecuteAsync_10", friendGen, StringComparison.Ordinal);
+        Assert.Contains("ExecuteAsync_20", friendGen, StringComparison.Ordinal);
+
+        // 2. OpStrangerRootApp reuses the same MetadataReference but cannot see the internal aggregator or SecretOpContext
+        var (strangerOut, strangerGen) = RunRoot("OpStrangerRootApp", moduleRef, ct);
+        Assert.Empty(strangerOut.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error));
+        Assert.DoesNotContain("SecretOpContext", strangerGen, StringComparison.Ordinal);
+        Assert.DoesNotContain("ExecuteAsync_10", strangerGen, StringComparison.Ordinal);
+        Assert.DoesNotContain("ExecuteAsync_20", strangerGen, StringComparison.Ordinal);
+
+        // 3. Re-running OpFriendRootApp still includes both methods
+        var (friendOut2, friendGen2) = RunRoot("OpFriendRootApp", moduleRef, ct);
+        Assert.Empty(friendOut2.GetDiagnostics(ct).Where(d => d.Severity == DiagnosticSeverity.Error));
+        Assert.Contains("SecretOpContext", friendGen2, StringComparison.Ordinal);
+        Assert.Contains("ExecuteAsync_20", friendGen2, StringComparison.Ordinal);
+    }
+
     private static (string Aggregator, string Root, ImmutableArray<Diagnostic> Diagnostics) RunOperationGenerator(
         string assemblyName,
         string source)

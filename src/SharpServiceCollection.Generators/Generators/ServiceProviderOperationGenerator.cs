@@ -165,8 +165,7 @@ public sealed class ServiceProviderOperationGenerator : IIncrementalGenerator
             .Combine(effectiveIsRoot)
             .Select(static (pair, cancellationToken) =>
                 pair.Right
-                    ? new EquatableArray<AggregatorMethod>(
-                        ImmutableArray.CreateRange(FindReferencedAggregators(pair.Left, cancellationToken)))
+                    ? FindReferencedAggregators(pair.Left, cancellationToken)
                     : EquatableArray<AggregatorMethod>.Empty)
             .WithTrackingName("ServiceProviderOperation_ReferencedAggregators");
 
@@ -453,56 +452,61 @@ public sealed class ServiceProviderOperationGenerator : IIncrementalGenerator
         context.AddSource(GeneratedFileName, source);
     }
 
-    private static List<AggregatorMethod> FindReferencedAggregators(
+    private static EquatableArray<AggregatorMethod> FindReferencedAggregators(
         Compilation compilation,
         CancellationToken cancellationToken)
     {
-        var aggregators = new List<AggregatorMethod>();
         var serviceProviderSymbol = compilation.GetTypeByMetadataName(ServiceProviderMetadataName);
         var cancellationTokenSymbol = compilation.GetTypeByMetadataName(CancellationTokenMetadataName);
         if (serviceProviderSymbol is null || cancellationTokenSymbol is null)
         {
-            return aggregators;
+            return EquatableArray<AggregatorMethod>.Empty;
         }
 
-        var visitedAssemblies = new HashSet<IAssemblySymbol>(SymbolEqualityComparer.Default);
+        return ReferencedAggregatorCache.GetOperationAggregators(
+            compilation,
+            (assembly, methods) =>
+            {
+                var expectedMetadataName =
+                    $"{GeneratedNamespace}.{AggregatorNamePrefix}{AssemblyNameSanitizer.SanitizeUnique(assembly.Name)}";
+                var aggregatorType = assembly.GetTypeByMetadataName(expectedMetadataName);
+                if (aggregatorType is not null && HasAggregatorAttribute(aggregatorType))
+                {
+                    TryCollectAggregatorMethods(
+                        aggregatorType,
+                        compilation,
+                        serviceProviderSymbol,
+                        cancellationTokenSymbol,
+                        methods);
+                }
+            },
+            static assembly => ExtractCachedAssemblyAggregators(assembly),
+            cancellationToken);
+    }
 
-        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+    private static (ImmutableArray<AggregatorMethod> Methods, bool HasNonPublicContext) ExtractCachedAssemblyAggregators(
+        IAssemblySymbol assembly)
+    {
+        var expectedMetadataName =
+            $"{GeneratedNamespace}.{AggregatorNamePrefix}{AssemblyNameSanitizer.SanitizeUnique(assembly.Name)}";
+        var aggregatorType = assembly.GetTypeByMetadataName(expectedMetadataName);
+        if (aggregatorType is null || !HasAggregatorAttribute(aggregatorType))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (AggregatorGeneratorHelpers.IsSystemOrMicrosoftAssembly(assembly.Name) ||
-                !visitedAssemblies.Add(assembly))
-            {
-                continue;
-            }
-
-            var expectedMetadataName =
-                $"{GeneratedNamespace}.{AggregatorNamePrefix}{AssemblyNameSanitizer.SanitizeUnique(assembly.Name)}";
-            var aggregatorType = assembly.GetTypeByMetadataName(expectedMetadataName);
-            if (aggregatorType is not null && HasAggregatorAttribute(aggregatorType))
-            {
-                AddAggregatorMethods(
-                    compilation,
-                    serviceProviderSymbol,
-                    cancellationTokenSymbol,
-                    aggregatorType,
-                    aggregators);
-            }
+            return (ImmutableArray<AggregatorMethod>.Empty, false);
         }
 
-        aggregators.Sort(static (left, right) =>
+        var methods = new List<AggregatorMethod>();
+        if (!TryCollectAggregatorMethods(
+                aggregatorType,
+                compilation: null,
+                serviceProviderSymbol: null,
+                cancellationTokenSymbol: null,
+                methods))
         {
-            var contextComparison = StringComparer.Ordinal.Compare(
-                left.ContextTypeName,
-                right.ContextTypeName);
+            return (ImmutableArray<AggregatorMethod>.Empty, true);
+        }
 
-            return contextComparison != 0
-                ? contextComparison
-                : StringComparer.Ordinal.Compare(left.SortKey, right.SortKey);
-        });
-
-        return aggregators;
+        return (methods.Count == 0 ? ImmutableArray<AggregatorMethod>.Empty : ImmutableArray.CreateRange(methods), false);
     }
 
     private static bool HasAggregatorAttribute(INamedTypeSymbol type)
@@ -519,13 +523,25 @@ public sealed class ServiceProviderOperationGenerator : IIncrementalGenerator
         return false;
     }
 
-    private static void AddAggregatorMethods(
-        Compilation compilation,
-        INamedTypeSymbol serviceProviderSymbol,
-        INamedTypeSymbol cancellationTokenSymbol,
+    private static bool TryCollectAggregatorMethods(
         INamedTypeSymbol aggregator,
+        Compilation? compilation,
+        INamedTypeSymbol? serviceProviderSymbol,
+        INamedTypeSymbol? cancellationTokenSymbol,
         List<AggregatorMethod> methods)
     {
+        if (compilation is null)
+        {
+            if (!ReferencedAggregatorCache.IsPubliclyAccessible(aggregator))
+            {
+                return false;
+            }
+        }
+        else if (!compilation.IsSymbolAccessibleWithin(aggregator, compilation.Assembly))
+        {
+            return true;
+        }
+
         var aggregatorTypeName = aggregator.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
 
         foreach (var member in aggregator.GetMembers())
@@ -536,11 +552,20 @@ public sealed class ServiceProviderOperationGenerator : IIncrementalGenerator
                     DeclaredAccessibility: Accessibility.Public,
                     Parameters.Length: 2 or 3
                 } operationMethod ||
-                !AggregatorGeneratorHelpers.TryGetPriority(operationMethod.Name, ExecuteMethodPrefix, out var priority) ||
-                !SymbolEqualityComparer.Default.Equals(operationMethod.Parameters[0].Type, serviceProviderSymbol) ||
-                !SymbolEqualityComparer.Default.Equals(
-                    operationMethod.Parameters[operationMethod.Parameters.Length - 1].Type,
-                    cancellationTokenSymbol))
+                !AggregatorGeneratorHelpers.TryGetPriority(operationMethod.Name, ExecuteMethodPrefix, out var priority))
+            {
+                continue;
+            }
+
+            var firstParam = operationMethod.Parameters[0].Type;
+            var lastParam = operationMethod.Parameters[operationMethod.Parameters.Length - 1].Type;
+            var matchesProvider = serviceProviderSymbol is not null
+                ? SymbolEqualityComparer.Default.Equals(firstParam, serviceProviderSymbol)
+                : ReferencedAggregatorCache.IsMetadataType(firstParam, "IServiceProvider", "System");
+            var matchesCancellationToken = cancellationTokenSymbol is not null
+                ? SymbolEqualityComparer.Default.Equals(lastParam, cancellationTokenSymbol)
+                : ReferencedAggregatorCache.IsMetadataType(lastParam, "CancellationToken", "System.Threading");
+            if (!matchesProvider || !matchesCancellationToken)
             {
                 continue;
             }
@@ -549,8 +574,19 @@ public sealed class ServiceProviderOperationGenerator : IIncrementalGenerator
             if (operationMethod.Parameters.Length == 3)
             {
                 var contextType = operationMethod.Parameters[1].Type;
-                if (AggregatorGeneratorHelpers.ContainsErrorType(contextType) ||
-                    !compilation.IsSymbolAccessibleWithin(contextType, compilation.Assembly))
+                if (AggregatorGeneratorHelpers.ContainsErrorType(contextType))
+                {
+                    continue;
+                }
+
+                if (compilation is null)
+                {
+                    if (!ReferencedAggregatorCache.IsPubliclyAccessible(contextType))
+                    {
+                        return false;
+                    }
+                }
+                else if (!compilation.IsSymbolAccessibleWithin(contextType, compilation.Assembly))
                 {
                     continue;
                 }
@@ -571,6 +607,8 @@ public sealed class ServiceProviderOperationGenerator : IIncrementalGenerator
                 SortKey = $"{aggregatorTypeName}.{operationMethod.Name}"
             });
         }
+
+        return true;
     }
 
     private readonly record struct AssemblyOperationMeta
